@@ -8,6 +8,3 @@ venv/
 dist/
 build/
 *.egg-info/
-*.whl
-*.zip
-*.pdf

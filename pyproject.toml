@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sdd-cli"
-version = "1.0.0"
-description = "Auditable Spec-Driven Development workflow engine inspired by Kiro, with Codex guardrails and vertical slices."
+version = "2.0.0"
+description = "Intelligent, auditable, multi-agent Spec-Driven Development engine with discovery, research, traceability and guarded execution."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-cov>=5"]
+dev = ["pytest>=8", "pytest-cov>=5", "build>=1.2"]
 
 [project.scripts]
 sdd = "sdd.cli:main"
