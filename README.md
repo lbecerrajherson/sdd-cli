@@ -1,6 +1,24 @@
-# sdd-cli 1.0
+# sdd-cli
 
-`sdd-cli` is a small, auditable Spec-Driven Development workflow engine inspired by Kiro's persistent steering + spec workflow. The core is vendor-neutral; the included Codex adapter adds project hooks as **guardrails**, not as a security boundary.
+![License](https://img.shields.io/badge/license-MIT-green)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Version](https://img.shields.io/badge/version-1.0.0-orange)
+
+`sdd-cli` is a small, auditable **Spec-Driven Development (SDD)** workflow engine — a vendor-neutral alternative to Kiro's persistent steering + spec workflow, with a built-in adapter for **Codex**. The core is independent of any single AI agent; the Codex adapter adds project hooks as **guardrails**, not as a security boundary.
+
+## Quick install (recommended)
+
+Download the latest `.whl` from [Releases](../../releases), then:
+
+```bash
+python -m pip install --user pipx
+python -m pipx ensurepath
+# open a new terminal
+pipx install sdd_cli-1.0.0-py3-none-any.whl
+sdd --version
+```
+
+## Install for development
 
 ## What 1.0 guarantees
 
