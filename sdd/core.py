@@ -15,9 +15,9 @@ SDD_DIR_NAME = ".sdd"
 STEERING_DIR = "steering"
 SPECS_DIR = "specs"
 STATE_FILE = "spec.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-PHASES = ("requirements", "design", "tasks", "implementation", "verified")
+PHASES = ("discovery", "bugfix", "quick", "requirements", "design", "tasks", "implementation", "verified")
 
 
 def now_iso() -> str:
@@ -90,23 +90,33 @@ def load_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def new_state(name: str) -> dict:
+def new_state(name: str, *, kind: str = "feature", workflow: str = "requirements-first",
+              start_phase: str = "requirements", research_policy: str = "recommended", review_policy: str = "recommended", intelligence_policy: str = "recommended") -> dict:
     now = now_iso()
     return {
         "schema_version": SCHEMA_VERSION,
         "name": name,
+        "kind": kind,
+        "workflow": workflow,
+        "research_policy": research_policy,
+        "review_policy": review_policy,
+        "intelligence_policy": intelligence_policy,
         "created_at": now,
         "updated_at": now,
-        "phase": "requirements",
+        "phase": start_phase,
+        "intelligence": {"readiness": "unknown", "last_analysis_at": None, "score": None},
         "approvals": {
             "requirements": {"approved": False, "approved_at": None, "hash": None},
             "design": {"approved": False, "approved_at": None, "hash": None},
+            "bugfix": {"approved": False, "approved_at": None, "hash": None},
+            "quick": {"approved": False, "approved_at": None, "hash": None},
         },
         "verification": {
             "status": "never",
             "verified_at": None,
             "artifact_hashes": {},
             "code_fingerprint": None,
+            "dependency_fingerprint": None,
             "git_commit": None,
             "git_dirty": None,
             "quality_gates": [],
@@ -115,27 +125,38 @@ def new_state(name: str) -> dict:
 
 
 def migrate_state(data: dict, name: str | None = None) -> dict:
-    """Upgrade v0.1 state in memory while preserving meaningful values."""
-    if data.get("schema_version") == SCHEMA_VERSION and "approvals" in data:
-        return data
+    """Upgrade legacy state while preserving approvals and verification evidence."""
     n = name or str(data.get("name") or "spec")
-    state = new_state(n)
+    if data.get("schema_version") == SCHEMA_VERSION and "approvals" in data:
+        state = data
+        state.setdefault("kind", "feature")
+        state.setdefault("workflow", "requirements-first")
+        state.setdefault("research_policy", "recommended")
+        state.setdefault("review_policy", "recommended")
+        state.setdefault("intelligence_policy", "recommended")
+        state.setdefault("intelligence", {"readiness": "unknown", "last_analysis_at": None, "score": None})
+        for key in ("requirements", "design", "bugfix", "quick"):
+            state.setdefault("approvals", {}).setdefault(key, {"approved": False, "approved_at": None, "hash": None})
+        state.setdefault("verification", {}).setdefault("dependency_fingerprint", None)
+        return state
+    state = new_state(n, start_phase=str(data.get("phase") or "requirements"))
     state["created_at"] = data.get("created_at") or state["created_at"]
     phase = data.get("phase")
     if phase in PHASES:
         state["phase"] = phase
+    approvals = data.get("approvals", {}) if isinstance(data.get("approvals"), dict) else {}
+    for key in ("requirements", "design"):
+        if key in approvals and isinstance(approvals[key], dict):
+            state["approvals"][key] = approvals[key]
     req_ok = bool(data.get("requirements_approved", False))
     des_ok = bool(data.get("design_approved", False))
-    state["approvals"]["requirements"] = {
-        "approved": req_ok,
-        "approved_at": None,
-        "hash": data.get("requirements_hash"),
-    }
-    state["approvals"]["design"] = {
-        "approved": des_ok,
-        "approved_at": None,
-        "hash": data.get("design_hash"),
-    }
+    if req_ok and not state["approvals"]["requirements"].get("approved"):
+        state["approvals"]["requirements"] = {"approved": True, "approved_at": None, "hash": data.get("requirements_hash")}
+    if des_ok and not state["approvals"]["design"].get("approved"):
+        state["approvals"]["design"] = {"approved": True, "approved_at": None, "hash": data.get("design_hash")}
+    oldv = data.get("verification", {}) if isinstance(data.get("verification"), dict) else {}
+    if oldv:
+        state["verification"].update(oldv)
     if data.get("verified"):
         state["phase"] = "verified"
         state["verification"].update({
@@ -193,11 +214,13 @@ def spec_lock(spec_dir: Path, timeout_seconds: float = 5.0) -> Iterator[None]:
 
 
 def artifact_hashes(spec_dir: Path) -> dict[str, str | None]:
-    return {
-        "requirements": sha256_file(spec_dir / "requirements.md"),
-        "design": sha256_file(spec_dir / "design.md"),
-        "tasks": sha256_file(spec_dir / "tasks.md"),
-    }
+    names = ["discovery.md", "research.md", "bugfix.md", "requirements.md", "design.md", "tasks.md", "properties.md", "contracts.md"]
+    out: dict[str, str | None] = {}
+    for name in names:
+        p = spec_dir / name
+        if p.exists():
+            out[name] = sha256_file(p)
+    return out
 
 
 def approval_is_current(spec_dir: Path, state: dict, phase: str) -> bool:
@@ -246,8 +269,14 @@ def _git_fingerprint(root: Path) -> str | None:
             return None
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
                                 capture_output=True, check=False).stdout
-        diff = subprocess.run(["git", "diff", "--binary", "HEAD", "--", ".", ":(exclude).sdd/specs"], cwd=root,
-                              capture_output=True, check=False).stdout
+        # Spec artifacts are fingerprinted separately, and generated reports must never
+        # invalidate a successful verification. Steering/adapters remain part of the
+        # project fingerprint because changing them can alter agent behaviour.
+        diff = subprocess.run([
+            "git", "diff", "--binary", "HEAD", "--", ".",
+            ":(exclude).sdd/specs",
+            ":(exclude).sdd/reports",
+        ], cwd=root, capture_output=True, check=False).stdout
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard"], cwd=root,
             capture_output=True, text=True, check=False,
@@ -255,7 +284,11 @@ def _git_fingerprint(root: Path) -> str | None:
         h = hashlib.sha256(commit + b"\0" + diff)
         for rel in sorted(untracked):
             p = root / rel
-            if not p.is_file() or rel.startswith(".sdd/specs/"):
+            if (
+                not p.is_file()
+                or rel.startswith(".sdd/specs/")
+                or rel.startswith(".sdd/reports/")
+            ):
                 continue
             h.update(rel.encode("utf-8", errors="replace") + b"\0")
             try:
@@ -297,7 +330,7 @@ def verification_is_current(root: Path, spec_dir: Path, state: dict, check_code:
     recorded = v.get("artifact_hashes", {})
     for key, value in current_artifacts.items():
         if recorded.get(key) != value:
-            reasons.append(f"{key}.md cambio desde la verificacion")
+            reasons.append(f"{key} cambio desde la verificacion")
     if check_code and v.get("code_fingerprint") and code_fingerprint(root) != v.get("code_fingerprint"):
         reasons.append("el codigo/working tree cambio desde la verificacion")
     return not reasons, reasons

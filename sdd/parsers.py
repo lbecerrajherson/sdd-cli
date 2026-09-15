@@ -11,6 +11,10 @@ DESIGN_ID_RE = re.compile(r"^###\s+(D\d+)\b", re.IGNORECASE)
 REF_RE = re.compile(r"^\s*-?\s*_Requirements:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 DESIGN_REF_RE = re.compile(r"^\s*-?\s*_Design:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 EVIDENCE_RE = re.compile(r"^\s*-?\s*_Evidence:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
+DEPENDS_RE = re.compile(r"^\s*-?\s*_Depends:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
+WRITES_RE = re.compile(r"^\s*-?\s*_Writes:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
+READS_RE = re.compile(r"^\s*-?\s*_Reads:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
+PROPERTIES_RE = re.compile(r"^\s*-?\s*_Properties:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 
 
 @dataclass
@@ -23,6 +27,10 @@ class Task:
     requirements: set[str] = field(default_factory=set)
     designs: set[str] = field(default_factory=set)
     evidence: list[str] = field(default_factory=list)
+    depends_on: set[str] = field(default_factory=set)
+    writes: list[str] = field(default_factory=list)
+    reads: list[str] = field(default_factory=list)
+    properties: set[str] = field(default_factory=set)
 
 
 def _scalar(value: str):
@@ -87,6 +95,10 @@ def parse_tasks(text: str) -> list[Task]:
         task.requirements = parse_reference_values(block, REF_RE)
         task.designs = {x.upper() for x in parse_reference_values(block, DESIGN_REF_RE)}
         task.evidence = parse_evidence_values(block)
+        task.depends_on = {x for x in parse_reference_values(block, DEPENDS_RE) if x.lower() not in {"none", "n/a", "-"}}
+        task.writes = parse_csv_values(block, WRITES_RE)
+        task.reads = parse_csv_values(block, READS_RE)
+        task.properties = {x.upper() for x in parse_reference_values(block, PROPERTIES_RE)}
     return raw
 
 
@@ -126,6 +138,24 @@ def parse_requirement_ids(text: str) -> tuple[set[str], set[str]]:
     return reqs, criteria
 
 
+
+def parse_bugfix_ids(text: str) -> set[str]:
+    ids: set[str] = set()
+    section = None
+    prefixes = {"## current behavior": "C", "## expected behavior": "E", "## unchanged behavior": "U"}
+    for line in text.splitlines():
+        stripped = line.strip().lower()
+        if stripped in prefixes:
+            section = prefixes[stripped]
+            continue
+        if line.startswith("## ") and stripped not in prefixes:
+            section = None
+        if section:
+            m = CRITERION_RE.match(line)
+            if m:
+                ids.add(f"{section}{m.group(1)}")
+    return ids
+
 def parse_reference_values(text: str, regex=REF_RE) -> set[str]:
     refs: set[str] = set()
     for match in regex.finditer(text):
@@ -154,6 +184,13 @@ def parse_design_decisions(text: str) -> dict[str, set[str]]:
             block.append(line)
     flush()
     return decisions
+
+
+def parse_csv_values(text: str, regex) -> list[str]:
+    values: list[str] = []
+    for match in regex.finditer(text):
+        values.extend([v.strip() for v in match.group(1).split(",") if v.strip() and v.strip().lower() not in {"none", "n/a", "-"}])
+    return values
 
 
 def parse_evidence_values(text: str) -> list[str]:

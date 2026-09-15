@@ -17,9 +17,22 @@ from .core import (
     verification_is_current,
 )
 from .hooks import guard_main, post_tool_main, session_start_main
-from .parsers import parse_design_decisions, parse_frontmatter, parse_requirement_ids, parse_tasks, set_task_mark
+from .intelligence import (
+    add_research_source, analyze_spec_dir, industry_research_prompt,
+    parse_research_sources, record_semantic_analysis, semantic_analysis_current,
+)
+from .planning import plan_from_file, runnable_slices
+from .correctness import validate_correctness
+from .contracts import validate_contracts
+from .drift import dependency_fingerprint, drift_report
+from .review import review_packet, record_review, review_is_current
+from .adapters.claude import (
+    CLAUDE_BEGIN, merge_claude_md, merge_claude_settings, remove_claude_md, remove_claude_settings,
+)
+from .adapters.opencode import merge_opencode_config, opencode_guard_plugin, remove_opencode_config
+from .parsers import parse_bugfix_ids, parse_design_decisions, parse_frontmatter, parse_requirement_ids, parse_tasks, set_task_mark
 from .quality import quality_gates_from_project, run_gate
-from .validation import ValidationReport, lint_design, lint_requirements, lint_tasks, validate_spec
+from .validation import ValidationReport, lint_bugfix, lint_design, lint_requirements, lint_tasks, validate_spec
 
 
 def _die(message: str, code: int = 1) -> None:
@@ -49,7 +62,41 @@ def _print_report(report: ValidationReport) -> None:
         print(f"WARN:  {w}")
 
 
+def _aggregate_hash(spec_dir: Path, names: list[str]) -> str:
+    import hashlib, re
+    h = hashlib.sha256()
+    for name in names:
+        p = spec_dir / name
+        h.update(name.encode() + b"\0")
+        if p.exists() and name == "tasks.md":
+            # Task completion marks are runtime state, not a plan change.
+            text = re.sub(r"- \[[xX ]\]", "- [ ]", p.read_text(encoding="utf-8"))
+            h.update(text.encode("utf-8"))
+        else:
+            h.update((sha256_file(p) or "missing").encode() + b"\0")
+    return h.hexdigest()
+
+
+def _quick_approval_current(spec_dir: Path, state: dict) -> bool:
+    app = state.get("approvals", {}).get("quick", {})
+    if not app.get("approved"):
+        return False
+    return app.get("hash") == _aggregate_hash(spec_dir, ["requirements.md", "design.md", "tasks.md"])
+
+
 def _require_current_approvals(spec_dir: Path, state: dict) -> None:
+    kind = state.get("kind", "feature")
+    workflow = state.get("workflow", "requirements-first")
+    if kind == "bugfix":
+        if not approval_is_current(spec_dir, state, "bugfix"):
+            _die("Bugfix analysis no esta aprobado o cambio desde su aprobacion.")
+        if not approval_is_current(spec_dir, state, "design"):
+            _die("Design no esta aprobado o cambio desde su aprobacion.")
+        return
+    if workflow == "quick":
+        if not _quick_approval_current(spec_dir, state):
+            _die("Quick Spec no esta aprobado o alguno de sus artifacts cambio.")
+        return
     if not approval_is_current(spec_dir, state, "requirements"):
         _die("Requirements no estan aprobados o cambiaron desde su aprobacion.")
     if not approval_is_current(spec_dir, state, "design"):
@@ -112,7 +159,7 @@ def _sync_agents_md(root: Path) -> Path:
 
 def cmd_init(args) -> None:
     root = Path.cwd().resolve()
-    for d in (root / ".sdd" / "steering", root / ".sdd" / "specs"):
+    for d in (root / ".sdd" / "steering", root / ".sdd" / "specs", root / ".sdd" / "decisions"):
         d.mkdir(parents=True, exist_ok=True)
     _sync_agents_md(root)
     print(f"SDD inicializado en {root / '.sdd'}")
@@ -126,7 +173,13 @@ def cmd_steering_init(args) -> None:
     root = _root()
     sdir = root / ".sdd" / "steering"
     sdir.mkdir(parents=True, exist_ok=True)
-    files = {"product.md": T.product_md(), "tech.md": T.tech_md(), "structure.md": T.structure_md()}
+    files = {
+        "product.md": T.product_md(),
+        "tech.md": T.tech_md(),
+        "structure.md": T.structure_md(),
+        "security.md": T.security_md(),
+        "observability.md": T.observability_md(),
+    }
     for name, content in files.items():
         path = sdir / name
         if path.exists():
@@ -158,13 +211,28 @@ def cmd_spec_new(args) -> None:
     spec_dir = root / ".sdd" / "specs" / name
     if spec_dir.exists():
         _die(f"Ya existe el spec '{name}'.")
+    kind = getattr(args, "type", "feature")
+    workflow = getattr(args, "workflow", "requirements-first")
+    if kind == "bugfix":
+        workflow = "bugfix"
+    if workflow == "quick" and kind != "feature":
+        _die("Quick workflow solo aplica a feature specs.")
+    research_policy = getattr(args, "research", "recommended")
+    review_policy = getattr(args, "review", "recommended")
+    intelligence_policy = getattr(args, "intelligence", "required")
+    idea = getattr(args, "idea", "") or ""
     spec_dir.mkdir(parents=True)
-    atomic_write_text(spec_dir / "requirements.md", T.requirements_md(name))
+    atomic_write_text(spec_dir / "discovery.md", T.discovery_md(name, idea))
+    atomic_write_text(spec_dir / "research.md", T.research_md(name))
+    if kind == "bugfix":
+        atomic_write_text(spec_dir / "bugfix.md", T.bugfix_locked_md(name))
+    else:
+        atomic_write_text(spec_dir / "requirements.md", T.requirements_locked_md(name))
     atomic_write_text(spec_dir / "design.md", T.design_locked_md(name))
     atomic_write_text(spec_dir / "tasks.md", T.tasks_locked_md(name))
-    atomic_save_json(spec_dir / "spec.json", new_state(name))
-    print(f"Spec '{name}' creado. Fase: requirements")
-    print(f"Completa `.sdd/specs/{name}/requirements.md` y luego pide revision humana.")
+    atomic_save_json(spec_dir / "spec.json", new_state(name, kind=kind, workflow=workflow, start_phase="discovery", research_policy=research_policy, review_policy=review_policy, intelligence_policy=intelligence_policy))
+    print(f"Spec '{name}' creado. kind={kind}, workflow={workflow}, fase=discovery")
+    print(f"Completa `.sdd/specs/{name}/discovery.md`, usa `sdd intelligence prompt {name} --phase discovery` y luego `sdd spec readiness {name}`.")
 
 
 def _active_specs(root: Path) -> list[Path]:
@@ -203,7 +271,10 @@ def _status_one(root: Path, spec_dir: Path) -> None:
     done = sum(t.mark == "x" for t in tasks)
     verified_current, stale = verification_is_current(root, spec_dir, state, check_code=state.get("verification", {}).get("status") == "passed")
     print(f"{spec_dir.name}")
+    print(f"  kind/workflow: {state.get('kind', 'feature')}/{state.get('workflow', 'requirements-first')}")
     print(f"  phase: {state.get('phase')}")
+    intel = state.get("intelligence", {})
+    print(f"  readiness: {intel.get('readiness', 'unknown')}" + (f" (score={intel.get('score')})" if intel.get('score') is not None else ""))
     print(f"  requirements approval: {'current' if req_current else ('stale' if state.get('approvals', {}).get('requirements', {}).get('approved') else 'pending')}")
     print(f"  design approval: {'current' if des_current and req_current else ('stale' if state.get('approvals', {}).get('design', {}).get('approved') else 'pending')}")
     if tasks:
@@ -226,17 +297,170 @@ def cmd_spec_status(args) -> None:
             _status_one(root, p)
 
 
+
+def _print_analysis(report) -> None:
+    for x in getattr(report, "errors", []): print(f"ERROR: {x}")
+    for x in getattr(report, "warnings", []): print(f"WARN:  {x}")
+    for x in getattr(report, "suggestions", []): print(f"SUGGEST: {x}")
+    for x in getattr(report, "facts", []): print(f"INFO: {x}")
+    if hasattr(report, "score"):
+        print(f"score: {report.score()}/100")
+
+
+def _require_semantic_analysis(spec_dir: Path, state: dict, phase: str) -> None:
+    if state.get("intelligence_policy", "required") != "required":
+        return
+    ok, reason = semantic_analysis_current(spec_dir, phase)
+    if not ok:
+        _die(f"Analisis semantico requerido para {phase}: {reason}. Usa `sdd intelligence prompt` y registra el resultado con `sdd intelligence record`.")
+
+
+def cmd_spec_readiness(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    state = load_state(spec_dir)
+    report = analyze_spec_dir(spec_dir, "discovery", state.get("research_policy", "recommended"))
+    _print_analysis(report)
+    state.setdefault("intelligence", {})["last_analysis_at"] = now_iso()
+    state["intelligence"]["score"] = report.score()
+    if not report.ok:
+        state["intelligence"]["readiness"] = "blocked"
+        save_state(spec_dir, state)
+        _die("Discovery NO esta listo. Resuelve errores/preguntas antes de avanzar.")
+    if state.get("intelligence_policy", "required") == "required":
+        ok, reason = semantic_analysis_current(spec_dir, "discovery")
+        if not ok:
+            state["intelligence"]["readiness"] = "semantic-review-required"
+            save_state(spec_dir, state)
+            _die("Discovery estructuralmente listo, pero falta analisis semantico current: " + reason)
+    state["intelligence"]["readiness"] = "ready"
+    save_state(spec_dir, state)
+    print("READY FOR NEXT SPEC PHASE")
+
+
+def cmd_spec_analyze(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    state = load_state(spec_dir)
+    phase = args.phase or state.get("phase", "discovery")
+    if phase in {"bugfix", "quick", "tasks", "implementation"}:
+        # deterministic full validation where it is more useful than a phase-only heuristic
+        report = validate_spec(spec_dir, strict=False)
+        _print_report(report)
+        if not report.ok: _die("Analisis detecto incoherencias estructurales.")
+        print("Analisis estructural OK. Usa `sdd intelligence prompt` para revision semantica por agente.")
+        return
+    report = analyze_spec_dir(spec_dir, phase, state.get("research_policy", "recommended"))
+    _print_analysis(report)
+    state.setdefault("intelligence", {})["last_analysis_at"] = now_iso()
+    state["intelligence"]["score"] = report.score()
+    save_state(spec_dir, state)
+    if not report.ok:
+        _die("Analisis detecto problemas bloqueantes.")
+    print("Analisis determinista OK; revisa warnings y ejecuta revision por agente para semantica profunda.")
+
+
+def cmd_spec_advance(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    with spec_lock(spec_dir):
+        state = load_state(spec_dir)
+        phase = state.get("phase")
+        workflow = state.get("workflow", "requirements-first")
+        kind = state.get("kind", "feature")
+        if phase == "discovery":
+            report = analyze_spec_dir(spec_dir, "discovery", state.get("research_policy", "recommended"))
+            _print_analysis(report)
+            if not report.ok:
+                _die("No se puede avanzar: discovery no supera readiness.")
+            _require_semantic_analysis(spec_dir, state, "discovery")
+            state.setdefault("intelligence", {}).update({"readiness": "ready", "score": report.score(), "last_analysis_at": now_iso()})
+            if kind == "bugfix":
+                atomic_write_text(spec_dir / "bugfix.md", T.bugfix_md(spec_dir.name))
+                state["phase"] = "bugfix"
+                msg = "Bugfix analysis desbloqueado."
+            elif workflow == "design-first":
+                atomic_write_text(spec_dir / "design.md", T.design_md(spec_dir.name))
+                state["phase"] = "design"
+                msg = "Design-first: design draft desbloqueado. Tras analizarlo, ejecuta `sdd spec advance` para derivar requirements."
+            elif workflow == "quick":
+                atomic_write_text(spec_dir / "requirements.md", T.requirements_md(spec_dir.name))
+                atomic_write_text(spec_dir / "design.md", T.design_md(spec_dir.name))
+                atomic_write_text(spec_dir / "tasks.md", T.tasks_md(spec_dir.name))
+                state["phase"] = "quick"
+                msg = "Quick Spec desbloqueado: completa requirements/design/tasks y solicita una unica aprobacion humana `sdd spec approve quick`."
+            else:
+                atomic_write_text(spec_dir / "requirements.md", T.requirements_md(spec_dir.name))
+                state["phase"] = "requirements"
+                msg = "Requirements desbloqueados."
+            save_state(spec_dir, state)
+            print(msg)
+            return
+        if workflow == "design-first" and phase == "design" and not state.get("approvals", {}).get("requirements", {}).get("approved"):
+            design_report = analyze_spec_dir(spec_dir, "design", state.get("research_policy", "recommended"))
+            _print_analysis(design_report)
+            if not design_report.ok:
+                _die("Design draft tiene problemas bloqueantes.")
+            _require_semantic_analysis(spec_dir, state, "design")
+            req = spec_dir / "requirements.md"
+            if not req.exists() or T.LOCK_MARK in req.read_text(encoding="utf-8"):
+                atomic_write_text(req, T.requirements_md(spec_dir.name))
+            state["phase"] = "requirements"
+            save_state(spec_dir, state)
+            print("Design-first: requirements desbloqueados para derivarlos del design. Luego aprueba requirements y finalmente reconcilia/aprueba design.")
+            return
+        _die(f"No hay transicion `advance` valida desde phase={phase}, workflow={workflow}.")
+
 def cmd_spec_approve(args) -> None:
     root = _root()
     spec_dir = _spec_dir(root, args.name)
     with spec_lock(spec_dir):
         state = load_state(spec_dir)
-        if args.phase == "requirements":
-            text = (spec_dir / "requirements.md").read_text(encoding="utf-8")
-            report = lint_requirements(text)
+        kind = state.get("kind", "feature")
+        workflow = state.get("workflow", "requirements-first")
+        phase = args.phase
+
+        if phase == "quick":
+            if workflow != "quick":
+                _die("`approve quick` solo aplica a Quick Specs.")
+            report = validate_spec(spec_dir, strict=True)
             _print_report(report)
             if not report.ok:
-                _die("Requirements NO aprobados: corrige los errores de calidad primero.")
+                _die("Quick Spec NO aprobado: requirements/design/tasks no son coherentes.")
+            _require_semantic_analysis(spec_dir, state, "quick")
+            _human_ack(args, "quick spec completo")
+            state["approvals"]["quick"] = {"approved": True, "approved_at": now_iso(), "hash": _aggregate_hash(spec_dir, ["requirements.md", "design.md", "tasks.md"])}
+            state["phase"] = "tasks"
+            invalidate_verification(state, "quick spec approved/re-approved")
+            save_state(spec_dir, state)
+            print("Quick Spec aprobado por humano. Listo para `sdd spec start`.")
+            return
+
+        if phase == "bugfix":
+            if kind != "bugfix":
+                _die("`approve bugfix` solo aplica a Bugfix Specs.")
+            text = (spec_dir / "bugfix.md").read_text(encoding="utf-8")
+            report = lint_bugfix(text); _print_report(report)
+            if not report.ok:
+                _die("Bugfix analysis NO aprobado: corrige reproduccion/comportamientos/unchanged behavior.")
+            _require_semantic_analysis(spec_dir, state, "bugfix")
+            _human_ack(args, "bugfix analysis")
+            state["approvals"]["bugfix"] = {"approved": True, "approved_at": now_iso(), "hash": sha256_file(spec_dir / "bugfix.md")}
+            state["approvals"]["design"] = {"approved": False, "approved_at": None, "hash": None}
+            state["phase"] = "design"
+            invalidate_verification(state, "bugfix analysis re-approved")
+            atomic_write_text(spec_dir / "design.md", T.bugfix_design_md(spec_dir.name))
+            save_state(spec_dir, state)
+            print("Bugfix analysis aprobado. Design desbloqueado para root cause/fix design/regression strategy.")
+            return
+
+        if phase == "requirements":
+            if kind == "bugfix":
+                _die("Bugfix Specs usan `sdd spec approve bugfix`, no requirements.")
+            text = (spec_dir / "requirements.md").read_text(encoding="utf-8")
+            report = lint_requirements(text)
+            intel = analyze_spec_dir(spec_dir, "requirements", state.get("research_policy", "recommended"))
+            _print_report(report); _print_analysis(intel)
+            if not report.ok or not intel.ok:
+                _die("Requirements NO aprobados: corrige calidad/coherencia primero.")
+            _require_semantic_analysis(spec_dir, state, "requirements")
             _human_ack(args, "requirements")
             h = sha256_file(spec_dir / "requirements.md")
             state["approvals"]["requirements"] = {"approved": True, "approved_at": now_iso(), "hash": h}
@@ -244,28 +468,34 @@ def cmd_spec_approve(args) -> None:
             state["phase"] = "design"
             invalidate_verification(state, "requirements re-approved")
             design_path = spec_dir / "design.md"
-            if not design_path.exists() or T.LOCK_MARK in design_path.read_text(encoding="utf-8"):
+            if workflow != "design-first" and (not design_path.exists() or T.LOCK_MARK in design_path.read_text(encoding="utf-8")):
                 atomic_write_text(design_path, T.design_md(spec_dir.name))
+            elif workflow == "design-first":
+                print("Design-first: reconcilia el design draft con los requirements aprobados y agrega trazabilidad _Requirements: ..._.")
             tasks_path = spec_dir / "tasks.md"
-            # Preserve downstream artifacts on re-approval: they become logically stale
-            # through the reset approval state, but are not destroyed.
-            if not tasks_path.exists():
-                atomic_write_text(tasks_path, T.tasks_locked_md(spec_dir.name))
+            if not tasks_path.exists(): atomic_write_text(tasks_path, T.tasks_locked_md(spec_dir.name))
             save_state(spec_dir, state)
-            print("Requirements aprobados por humano. Design desbloqueado; approvals posteriores invalidados.")
-        else:
-            if not approval_is_current(spec_dir, state, "requirements"):
-                _die("No puedes aprobar design: requirements no estan aprobados/current.")
-            req_text = (spec_dir / "requirements.md").read_text(encoding="utf-8")
-            _, criteria = parse_requirement_ids(req_text)
+            print("Requirements aprobados por humano. Design queda como siguiente gate.")
+            return
+
+        if phase == "design":
+            if kind == "bugfix":
+                if not approval_is_current(spec_dir, state, "bugfix"):
+                    _die("No puedes aprobar design: bugfix analysis no esta aprobado/current.")
+                criteria = parse_bugfix_ids((spec_dir / "bugfix.md").read_text(encoding="utf-8"))
+            else:
+                if not approval_is_current(spec_dir, state, "requirements"):
+                    _die("No puedes aprobar design: requirements no estan aprobados/current.")
+                _, criteria = parse_requirement_ids((spec_dir / "requirements.md").read_text(encoding="utf-8"))
             text = (spec_dir / "design.md").read_text(encoding="utf-8")
             report = lint_design(text, criteria)
-            _print_report(report)
-            if not report.ok:
-                _die("Design NO aprobado: corrige los errores de calidad/trazabilidad.")
+            intel = analyze_spec_dir(spec_dir, "design", state.get("research_policy", "recommended"))
+            _print_report(report); _print_analysis(intel)
+            if not report.ok or not intel.ok:
+                _die("Design NO aprobado: corrige calidad/trazabilidad/coherencia.")
+            _require_semantic_analysis(spec_dir, state, "design")
             _human_ack(args, "design")
-            h = sha256_file(spec_dir / "design.md")
-            state["approvals"]["design"] = {"approved": True, "approved_at": now_iso(), "hash": h}
+            state["approvals"]["design"] = {"approved": True, "approved_at": now_iso(), "hash": sha256_file(spec_dir / "design.md")}
             state["phase"] = "tasks"
             invalidate_verification(state, "design re-approved")
             tasks_path = spec_dir / "tasks.md"
@@ -273,6 +503,9 @@ def cmd_spec_approve(args) -> None:
                 atomic_write_text(tasks_path, T.tasks_md(spec_dir.name))
             save_state(spec_dir, state)
             print("Design aprobado por humano. Tasks desbloqueadas.")
+            return
+
+        _die(f"Approval phase no soportada: {phase}")
 
 
 def cmd_spec_validate(args) -> None:
@@ -328,10 +561,29 @@ def cmd_spec_verify(args) -> None:
         _print_report(report)
         if not report.ok:
             _die("Verify bloqueado: el spec no supera validacion strict.")
+        corr = validate_correctness(spec_dir)
+        for e in corr.errors: print(f"ERROR: correctness: {e}")
+        for w in corr.warnings: print(f"WARN:  correctness: {w}")
+        if (spec_dir / "properties.md").exists() and not corr.ok:
+            _die("Verify bloqueado: correctness properties invalidas.")
+        contracts = validate_contracts(spec_dir)
+        for e in contracts.errors: print(f"ERROR: contracts: {e}")
+        for w in contracts.warnings: print(f"WARN:  contracts: {w}")
+        if (spec_dir / "contracts.md").exists() and not contracts.ok:
+            _die("Verify bloqueado: contracts.md invalido.")
+        plan = plan_from_file(spec_dir / "tasks.md")
+        if not plan.ok:
+            for e in plan.errors: print(f"ERROR: planning: {e}")
+            _die("Verify bloqueado: dependency graph invalido.")
         tasks = parse_tasks((spec_dir / "tasks.md").read_text(encoding="utf-8"))
         open_tasks = [t.id for t in tasks if t.mark != "x"]
         if open_tasks:
             _die("Verify bloqueado: quedan tareas abiertas: " + ", ".join(open_tasks))
+
+        if state.get("review_policy", "recommended") == "required":
+            ok, reason = review_is_current(root, spec_dir, "implementation")
+            if not ok:
+                _die("Verify bloqueado: independent implementation review requerido/current: " + reason)
 
         gates = quality_gates_from_project(root)
         if args.command:
@@ -373,6 +625,7 @@ def cmd_spec_verify(args) -> None:
             state["verification"].update({
                 "status": "failed", "verified_at": None, "quality_gates": results,
                 "git_commit": commit, "git_dirty": dirty,
+                "dependency_fingerprint": dependency_fingerprint(root),
             })
             if state.get("phase") == "verified":
                 state["phase"] = "implementation"
@@ -384,6 +637,7 @@ def cmd_spec_verify(args) -> None:
             "verified_at": now_iso(),
             "artifact_hashes": artifact_hashes(spec_dir),
             "code_fingerprint": code_fingerprint(root),
+            "dependency_fingerprint": dependency_fingerprint(root),
             "git_commit": commit,
             "git_dirty": dirty,
             "quality_gates": results,
@@ -451,8 +705,11 @@ def _task_change(args, mark: str) -> None:
         text = (spec_dir / "tasks.md").read_text(encoding="utf-8")
         if T.LOCK_MARK in text:
             _die("tasks.md sigue bloqueado.")
-        req_text = (spec_dir / "requirements.md").read_text(encoding="utf-8")
-        _, criteria = parse_requirement_ids(req_text)
+        if state.get("kind") == "bugfix":
+            criteria = parse_bugfix_ids((spec_dir / "bugfix.md").read_text(encoding="utf-8"))
+        else:
+            req_text = (spec_dir / "requirements.md").read_text(encoding="utf-8")
+            _, criteria = parse_requirement_ids(req_text)
         design_ids = set(parse_design_decisions((spec_dir / "design.md").read_text(encoding="utf-8")))
         report = lint_tasks(text, criteria, design_ids, strict=True)
         _print_report(report)
@@ -479,6 +736,348 @@ def _task_change(args, mark: str) -> None:
 
 def cmd_task_done(args) -> None: _task_change(args, "x")
 def cmd_task_undo(args) -> None: _task_change(args, " ")
+
+
+def cmd_task_plan(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    report = plan_from_file(spec_dir / "tasks.md")
+    for e in report.errors: print(f"ERROR: {e}")
+    for c in report.conflicts: print(f"CONFLICT: {c}")
+    if not report.ok: _die("No se puede construir un plan paralelo seguro.")
+    if not report.waves:
+        print("No hay slices planificables."); return
+    for i, wave in enumerate(report.waves, 1):
+        print(f"Wave {i}: " + ", ".join(wave))
+    print("Solo slices en la misma wave y sin ownership conflict son candidatos a paralelismo. El adapter/agente decide la ejecucion real.")
+
+
+def cmd_task_affected(args) -> None:
+    import fnmatch
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    tasks = [t for t in parse_tasks((spec_dir / "tasks.md").read_text(encoding="utf-8")) if t.indent == 0]
+    matched = []
+    for t in tasks:
+        patterns = list(t.writes) + list(t.reads)
+        if any(fnmatch.fnmatch(args.file, pat) or fnmatch.fnmatch(pat, args.file) for pat in patterns):
+            matched.append(t)
+    if not matched:
+        print("No se encontro impacto declarado. Esto NO prueba que el archivo no tenga dependencias indirectas.")
+        return
+    for t in matched:
+        print(f"{t.id} {t.title}")
+        for ev in t.evidence: print(f"  evidence/test: {ev}")
+
+
+def cmd_task_next(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    tasks = parse_tasks((spec_dir / "tasks.md").read_text(encoding="utf-8"))
+    selected, conflicts = runnable_slices(tasks)
+    data = {"runnable": [{"id": t.id, "title": t.title, "writes": sorted(t.writes), "evidence": sorted(t.evidence)} for t in selected], "conflicts": conflicts}
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2, ensure_ascii=False)); return
+    if not selected:
+        print("No hay slices runnable: puede que todos esten completos o que existan dependencias pendientes.")
+    for t in selected:
+        print(f"RUNNABLE {t.id} {t.title}")
+        print("  writes: " + (", ".join(sorted(t.writes)) or "none"))
+    for c in conflicts:
+        print(f"DEFERRED-CONFLICT {c}")
+
+
+def cmd_correctness_init(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    path = spec_dir / "properties.md"
+    if path.exists() and not args.force: _die("properties.md ya existe. Usa --force para reemplazarlo conscientemente.")
+    atomic_write_text(path, T.properties_md(spec_dir.name))
+    print(f"creado: {path.relative_to(root)}")
+
+
+def cmd_correctness_check(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    report = validate_correctness(spec_dir)
+    for e in report.errors: print(f"ERROR: {e}")
+    for w in report.warnings: print(f"WARN:  {w}")
+    if not report.ok: _die("Correctness invalido.")
+    print("Correctness OK")
+
+
+def cmd_contract_init(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    path = spec_dir / "contracts.md"
+    if path.exists() and not args.force: _die("contracts.md ya existe. Usa --force para reemplazarlo.")
+    atomic_write_text(path, T.contracts_md(spec_dir.name))
+    print(f"creado: {path.relative_to(root)}")
+
+
+def cmd_contract_check(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    report = validate_contracts(spec_dir)
+    for e in report.errors: print(f"ERROR: {e}")
+    for w in report.warnings: print(f"WARN:  {w}")
+    if not report.ok: _die("Contracts invalidos.")
+    print("Contracts OK: boundary + requirement trace + verification declarados.")
+
+
+def cmd_research_add(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    accessed = args.accessed or now_iso()[:10]
+    try:
+        sid = add_research_source(
+            spec_dir / "research.md", url=args.url, authority=args.authority,
+            finding=args.finding, impact=args.impact, accessed=accessed,
+        )
+    except ValueError as e:
+        _die(str(e))
+    print(f"{sid} registrado en {spec_dir.relative_to(root) / 'research.md'}")
+
+
+def cmd_research_list(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    path = spec_dir / "research.md"
+    items = parse_research_sources(path.read_text(encoding="utf-8") if path.exists() else "")
+    if not items:
+        print("No hay fuentes de industria registradas.")
+        return
+    for item in items:
+        print(f"{item['id']} | {item['accessed']} | {item['authority']} | {item['url']}")
+        print(f"  FACT: {item['finding']}")
+        print(f"  IMPACT: {item['impact']}")
+
+
+def cmd_intelligence_prompt(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name); state = load_state(spec_dir)
+    phase = args.phase or state.get("phase", "discovery")
+    idea = ""
+    d = spec_dir / "discovery.md"
+    if d.exists():
+        lines = d.read_text(encoding="utf-8").splitlines()
+        try:
+            i = lines.index("## Idea"); idea = next((x.strip() for x in lines[i+1:] if x.strip() and not x.startswith("## ")), "")
+        except ValueError: pass
+    print(industry_research_prompt(spec_dir.name, phase, idea))
+
+
+def cmd_intelligence_record(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    path = record_semantic_analysis(spec_dir, args.phase, args.verdict, args.agent, args.notes or "")
+    print(f"semantic analysis registrado: {path.relative_to(root)}")
+
+
+def cmd_intelligence_status(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    phases = [args.phase] if args.phase else ["discovery", "requirements", "design", "bugfix", "quick", "implementation"]
+    failed = False
+    for phase in phases:
+        ok, reason = semantic_analysis_current(spec_dir, phase)
+        print(f"{'PASS' if ok else 'MISS'} {phase}: {reason}")
+        failed = failed or (args.strict and not ok)
+    if failed:
+        _die("Analisis semantico requerido no current.")
+
+
+def cmd_drift(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    items = drift_report(root, spec_dir)
+    if not items:
+        print("NO DRIFT DETECTED contra approvals/verification registrados.")
+        return
+    for x in items: print(x)
+    if args.strict: _die("Drift detectado.")
+
+
+def cmd_spec_dod(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name); st = load_state(spec_dir)
+    checks = []
+    try:
+        _require_current_approvals(spec_dir, st); checks.append(("Approvals current", True, ""))
+    except SystemExit as e:
+        checks.append(("Approvals current", False, "approval stale/pending"))
+    val = validate_spec(spec_dir, strict=True); checks.append(("Strict spec validation", val.ok, "; ".join(val.errors[:3])))
+    tasks = parse_tasks((spec_dir / "tasks.md").read_text(encoding="utf-8")) if (spec_dir / "tasks.md").exists() else []
+    checks.append(("All tasks complete", bool(tasks) and all(t.mark == "x" for t in tasks), ""))
+    corr = validate_correctness(spec_dir)
+    checks.append(("Correctness configured/valid", (not (spec_dir / "properties.md").exists()) or corr.ok, "; ".join(corr.errors[:3])))
+    con = validate_contracts(spec_dir)
+    checks.append(("Contracts configured/valid", (not (spec_dir / "contracts.md").exists()) or con.ok, "; ".join(con.errors[:3])))
+    dr = drift_report(root, spec_dir); checks.append(("No recorded drift", not dr, "; ".join(dr[:3])))
+    if st.get("review_policy", "recommended") == "required":
+        rok, rreason = review_is_current(root, spec_dir, "implementation")
+        checks.append(("Independent implementation review", rok, rreason))
+    current, reasons = verification_is_current(root, spec_dir, st, check_code=True)
+    checks.append(("Verification current", current, "; ".join(reasons[:3])))
+    for label, ok, detail in checks:
+        print(f"{'PASS' if ok else 'FAIL'} {label}" + (f": {detail}" if detail else ""))
+    if not all(x[1] for x in checks): _die("Definition of Done NO satisfecha.")
+    print("DEFINITION OF DONE: PASS")
+
+
+def cmd_spec_size(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name); st = load_state(spec_dir)
+    criteria = set()
+    if st.get("kind") == "bugfix" and (spec_dir / "bugfix.md").exists():
+        criteria = parse_bugfix_ids((spec_dir / "bugfix.md").read_text(encoding="utf-8"))
+    elif (spec_dir / "requirements.md").exists() and T.LOCK_MARK not in (spec_dir / "requirements.md").read_text(encoding="utf-8"):
+        _, criteria = parse_requirement_ids((spec_dir / "requirements.md").read_text(encoding="utf-8"))
+    roots = [t for t in parse_tasks((spec_dir / "tasks.md").read_text(encoding="utf-8")) if t.indent == 0] if (spec_dir / "tasks.md").exists() and T.LOCK_MARK not in (spec_dir / "tasks.md").read_text(encoding="utf-8") else []
+    score = len(criteria) + 2 * len(roots)
+    size = "S" if score <= 6 else "M" if score <= 14 else "L" if score <= 28 else "XL"
+    print(f"size={size} | criteria={len(criteria)} | vertical_slices={len(roots)} | heuristic_score={score}")
+    if size == "XL": print("RECOMMENDATION: divide el trabajo en capabilities/specs mas pequenos antes de implementar.")
+    elif size == "L": print("RECOMMENDATION: discovery y review gates son especialmente importantes; evita Quick Spec.")
+    elif size == "S": print("RECOMMENDATION: Quick Spec puede ser apropiado si el dominio es conocido y el riesgo es bajo.")
+
+
+def cmd_review_packet(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    print(review_packet(root, spec_dir, args.phase))
+
+
+def cmd_review_record(args) -> None:
+    root = _root(); spec_dir = _spec_dir(root, args.name)
+    path = record_review(root, spec_dir, args.phase, args.verdict, args.reviewer, args.notes or "")
+    print(f"review registrado: {path.relative_to(root)}")
+
+
+def cmd_adr_new(args) -> None:
+    root = _root(); d = root / ".sdd" / "decisions"; d.mkdir(parents=True, exist_ok=True)
+    existing = sorted(d.glob("ADR-*.md")); n = max([int(p.name.split("-")[1]) for p in existing if p.name.split("-")[1].isdigit()] or [0]) + 1
+    path = d / f"ADR-{n:03d}-{slugify(args.title)}.md"
+    text = f"""# ADR-{n:03d}: {args.title}
+
+- Status: proposed
+- Date: {now_iso()[:10]}
+
+## Context
+[decision context]
+
+## Decision
+[decision]
+
+## Alternatives
+[alternatives and trade-offs]
+
+## Consequences
+[positive, negative and operational consequences]
+
+## Evidence / Sources
+[current primary sources when the decision depends on external facts]
+"""
+    atomic_write_text(path, text); print(f"creado: {path.relative_to(root)}")
+
+
+def cmd_adr_list(args) -> None:
+    root = _root(); d = root / ".sdd" / "decisions"
+    items = sorted(d.glob("ADR-*.md")) if d.exists() else []
+    if not items: print("No hay ADRs.")
+    for p in items: print(p.name)
+
+
+def cmd_adapter_install(args) -> None:
+    root = _root()
+    if args.agent == "codex":
+        cmd_hooks_install(args); return
+    if args.agent == "claude":
+        d = root / ".claude"; d.mkdir(exist_ok=True)
+        settings = d / "settings.json"
+        existing = settings.read_text(encoding="utf-8") if settings.exists() else "{}"
+        try:
+            atomic_write_text(settings, merge_claude_settings(existing))
+        except ValueError as e:
+            _die(str(e))
+        c = root / "CLAUDE.md"
+        c_existing = c.read_text(encoding="utf-8") if c.exists() else ""
+        atomic_write_text(c, merge_claude_md(c_existing))
+        print("Claude adapter instalado/actualizado sin borrar configuracion ajena. Revisa hooks/permisos de Claude Code.")
+        return
+    if args.agent == "opencode":
+        path = root / "opencode.json"
+        existing = path.read_text(encoding="utf-8") if path.exists() else "{}"
+        try:
+            atomic_write_text(path, merge_opencode_config(existing))
+        except ValueError as e:
+            _die(str(e))
+        plug = root / ".opencode" / "plugins" / "sdd-guard.js"
+        plug.parent.mkdir(parents=True, exist_ok=True)
+        if plug.exists() and not args.force and "Managed by sdd-cli" not in plug.read_text(encoding="utf-8", errors="ignore"):
+            _die(".opencode/plugins/sdd-guard.js ya existe y no parece administrado por SDD; renombralo o usa --force conscientemente.")
+        atomic_write_text(plug, opencode_guard_plugin())
+        print("OpenCode adapter instalado/actualizado: instructions + tool guard plugin; configuracion ajena preservada.")
+        return
+
+
+def cmd_adapter_uninstall(args) -> None:
+    root = _root()
+    if args.agent == "codex":
+        cmd_hooks_uninstall(args); return
+    if args.agent == "claude":
+        settings = root / ".claude" / "settings.json"
+        if settings.exists():
+            try:
+                new, changed = remove_claude_settings(settings.read_text(encoding="utf-8"))
+            except ValueError as e:
+                _die(str(e))
+            if changed:
+                data = json.loads(new)
+                if not data:
+                    settings.unlink()
+                else:
+                    atomic_write_text(settings, new)
+        c = root / "CLAUDE.md"
+        if c.exists():
+            new, changed = remove_claude_md(c.read_text(encoding="utf-8"))
+            if changed:
+                if new.strip(): atomic_write_text(c, new)
+                else: c.unlink()
+        print("Claude adapter SDD removido; contenido ajeno preservado.")
+        return
+    if args.agent == "opencode":
+        path = root / "opencode.json"
+        if path.exists():
+            try:
+                new, changed = remove_opencode_config(path.read_text(encoding="utf-8"))
+            except ValueError as e:
+                _die(str(e))
+            if changed: atomic_write_text(path, new)
+        plug = root / ".opencode" / "plugins" / "sdd-guard.js"
+        if plug.exists() and "Managed by sdd-cli" in plug.read_text(encoding="utf-8", errors="ignore"):
+            plug.unlink()
+        print("OpenCode adapter SDD removido; configuracion ajena preservada.")
+        return
+
+
+def _git(args_list, root: Path, check=True):
+    return subprocess.run(["git", *args_list], cwd=root, capture_output=True, text=True, check=check)
+
+
+def cmd_checkpoint_create(args) -> None:
+    root = _root(); commit, _ = git_info(root)
+    if not commit: _die("Checkpoints requieren un repositorio Git con al menos un commit.")
+    name = slugify(args.name); ref = f"refs/sdd/checkpoints/{name}"
+    _git(["update-ref", ref, "HEAD"], root)
+    print(f"checkpoint {name}: {commit}")
+
+
+def cmd_checkpoint_list(args) -> None:
+    root = _root(); res = _git(["for-each-ref", "--format=%(refname:strip=3) %(objectname:short)", "refs/sdd/checkpoints/"], root, check=False)
+    print(res.stdout.strip() or "No hay checkpoints.")
+
+
+def cmd_checkpoint_diff(args) -> None:
+    root = _root(); name = slugify(args.name); ref = f"refs/sdd/checkpoints/{name}"
+    res = _git(["diff", "--stat", ref, "HEAD"], root, check=False)
+    if res.returncode != 0: _die(res.stderr.strip() or "checkpoint inexistente")
+    print(res.stdout.strip() or "Sin diferencias contra HEAD.")
+
+
+def cmd_checkpoint_restore(args) -> None:
+    root = _root(); name = slugify(args.name); ref = f"refs/sdd/checkpoints/{name}"
+    exists = _git(["show-ref", "--verify", "--quiet", ref], root, check=False)
+    if exists.returncode != 0: _die("checkpoint inexistente")
+    if not args.yes:
+        _die("Restore puede sobrescribir cambios tracked. Revisa `sdd checkpoint diff` y repite con --yes.")
+    res = _git(["restore", "--source", ref, "--staged", "--worktree", "--", "."], root, check=False)
+    if res.returncode != 0: _die(res.stderr.strip() or "restore fallo")
+    print(f"Working tree restaurado al contenido tracked de checkpoint {name}. Archivos untracked no fueron borrados.")
 
 
 # Codex hooks
@@ -557,6 +1156,28 @@ def cmd_hook_internal(args) -> None:
 
 # doctor
 
+def cmd_report(args) -> None:
+    import html, webbrowser
+    root = _root(); spec_dir = _spec_dir(root, args.name); st = load_state(spec_dir)
+    tasks = parse_tasks((spec_dir / "tasks.md").read_text(encoding="utf-8")) if (spec_dir / "tasks.md").exists() else []
+    plan = plan_from_file(spec_dir / "tasks.md") if (spec_dir / "tasks.md").exists() and T.LOCK_MARK not in (spec_dir / "tasks.md").read_text(encoding="utf-8") else None
+    drift = drift_report(root, spec_dir)
+    rows = []
+    for k, v in st.get("approvals", {}).items():
+        rows.append(f"<tr><td>{html.escape(k)}</td><td>{'approved' if v.get('approved') else 'pending'}</td><td><code>{html.escape(str(v.get('hash') or ''))[:20]}</code></td></tr>")
+    task_rows = ''.join(f"<tr><td>{html.escape(t.id)}</td><td>{'done' if t.mark=='x' else 'open'}</td><td>{html.escape(t.title)}</td><td>{html.escape(', '.join(sorted(t.writes)))}</td></tr>" for t in tasks if t.indent == 0)
+    waves = ''.join(f"<li>Wave {i}: {html.escape(', '.join(w))}</li>" for i,w in enumerate(plan.waves,1)) if plan and plan.ok else '<li>not available</li>'
+    dr = ''.join(f"<li>{html.escape(x)}</li>" for x in drift) or '<li>none detected</li>'
+    gates = ''.join(f"<li>{html.escape(str(g.get('name')))} — rc={html.escape(str(g.get('returncode')))}</li>" for g in st.get('verification',{}).get('quality_gates',[])) or '<li>not verified</li>'
+    css = "body{font-family:system-ui,Segoe UI,sans-serif;max-width:1100px;margin:40px auto;padding:0 24px;line-height:1.45}table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;padding:8px;text-align:left}code{font-family:ui-monospace,monospace}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.card{border:1px solid #bbb;border-radius:8px;padding:14px}h1,h2{margin-top:1.4em}"
+    page = f"""<!doctype html><meta charset='utf-8'><title>SDD Report — {html.escape(spec_dir.name)}</title><style>{css}</style><h1>SDD Report — {html.escape(spec_dir.name)}</h1><div class='grid'><div class='card'><b>Kind/workflow</b><br>{html.escape(st.get('kind','feature'))} / {html.escape(st.get('workflow','requirements-first'))}</div><div class='card'><b>Phase</b><br>{html.escape(str(st.get('phase')))}</div><div class='card'><b>Intelligence</b><br>{html.escape(str(st.get('intelligence',{}).get('readiness')))} / policy={html.escape(st.get('intelligence_policy','recommended'))}</div><div class='card'><b>Verification</b><br>{html.escape(st.get('verification',{}).get('status','never'))}</div></div><h2>Approvals</h2><table><tr><th>Gate</th><th>Status</th><th>Hash</th></tr>{''.join(rows)}</table><h2>Vertical slices</h2><table><tr><th>ID</th><th>Status</th><th>Outcome</th><th>Writes</th></tr>{task_rows}</table><h2>Dependency waves</h2><ol>{waves}</ol><h2>Drift</h2><ul>{dr}</ul><h2>Quality evidence</h2><ul>{gates}</ul><p>Generated by sdd-cli {html.escape(__version__)}. This report is a view; `.sdd/` remains the source of truth.</p>"""
+    out = Path(args.output).resolve() if args.output else root / ".sdd" / "reports" / f"{spec_dir.name}.html"
+    atomic_write_text(out, page)
+    print(f"report: {out}")
+    if args.open:
+        webbrowser.open(out.as_uri())
+
+
 def cmd_doctor(args) -> None:
     root = _root()
     errors: list[str] = []; warnings: list[str] = []
@@ -565,6 +1186,19 @@ def cmd_doctor(args) -> None:
     if sys.version_info < (3, 10): errors.append("Python 3.10+ requerido")
     if shutil.which("sdd") is None: warnings.append("`sdd` no aparece en PATH; los hooks Codex usan ese ejecutable")
     if not codex_available(): warnings.append("Codex CLI no detectado en PATH (solo importa si usaras el adapter Codex)")
+    claude = root / ".claude" / "settings.json"
+    if claude.exists():
+        try:
+            cdata = json.loads(claude.read_text(encoding="utf-8"))
+            if not isinstance(cdata.get("hooks"), dict): warnings.append("Claude adapter: settings.json sin hooks")
+        except json.JSONDecodeError as e: errors.append(f".claude/settings.json invalido: {e}")
+        if shutil.which("claude") is None: warnings.append("Claude adapter configurado pero `claude` no fue detectado en PATH")
+    op = root / "opencode.json"
+    if op.exists():
+        try: json.loads(op.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e: errors.append(f"opencode.json invalido: {e}")
+        if not (root / ".opencode" / "plugins" / "sdd-guard.js").exists(): warnings.append("OpenCode adapter: falta .opencode/plugins/sdd-guard.js")
+        if shutil.which("opencode") is None: warnings.append("OpenCode adapter configurado pero `opencode` no fue detectado en PATH")
     hooks = root / ".codex" / "hooks.json"
     if hooks.exists():
         try:
@@ -593,12 +1227,14 @@ def cmd_doctor(args) -> None:
 # parser
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sdd", description="Auditable Spec-Driven Development workflow engine")
+    p = argparse.ArgumentParser(prog="sdd", description="Auditable, intelligent Spec-Driven Development workflow engine")
     p.add_argument("--version", action="version", version=f"sdd-cli {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     x = sub.add_parser("init"); x.add_argument("--with-hooks", action="store_true"); x.set_defaults(func=cmd_init)
     x = sub.add_parser("doctor"); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_doctor)
+    x = sub.add_parser("drift"); x.add_argument("name"); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_drift)
+    x = sub.add_parser("report"); x.add_argument("name"); x.add_argument("--output"); x.add_argument("--open", action="store_true"); x.set_defaults(func=cmd_report)
 
     st = sub.add_parser("steering").add_subparsers(dest="steering_cmd", required=True)
     x = st.add_parser("init"); x.set_defaults(func=cmd_steering_init)
@@ -606,21 +1242,64 @@ def build_parser() -> argparse.ArgumentParser:
     x = st.add_parser("add"); x.add_argument("name"); x.add_argument("--inclusion", choices=["always", "fileMatch", "manual", "auto"], default="always"); x.add_argument("--pattern"); x.add_argument("--description"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_steering_add)
 
     sp = sub.add_parser("spec").add_subparsers(dest="spec_cmd", required=True)
-    x = sp.add_parser("new"); x.add_argument("name"); x.set_defaults(func=cmd_spec_new)
+    x = sp.add_parser("new"); x.add_argument("name"); x.add_argument("--type", choices=["feature", "bugfix"], default="feature"); x.add_argument("--workflow", choices=["requirements-first", "design-first", "quick"], default="requirements-first"); x.add_argument("--idea", default=""); x.add_argument("--research", choices=["required", "recommended", "off"], default="recommended"); x.add_argument("--review", choices=["required", "recommended", "off"], default="recommended"); x.add_argument("--intelligence", choices=["required", "recommended", "off"], default="required"); x.set_defaults(func=cmd_spec_new)
     x = sp.add_parser("list"); x.add_argument("--archived", action="store_true"); x.set_defaults(func=cmd_spec_list)
     x = sp.add_parser("status"); x.add_argument("name", nargs="?"); x.set_defaults(func=cmd_spec_status)
-    x = sp.add_parser("approve"); x.add_argument("phase", choices=["requirements", "design"]); x.add_argument("name"); x.add_argument("--human-ack", action="store_true", help="Confirma que un HUMANO ya reviso y aprobo el artifact"); x.set_defaults(func=cmd_spec_approve)
+    x = sp.add_parser("readiness"); x.add_argument("name"); x.set_defaults(func=cmd_spec_readiness)
+    x = sp.add_parser("analyze"); x.add_argument("name"); x.add_argument("--phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "tasks", "implementation"]); x.set_defaults(func=cmd_spec_analyze)
+    x = sp.add_parser("advance"); x.add_argument("name"); x.set_defaults(func=cmd_spec_advance)
+    x = sp.add_parser("approve"); x.add_argument("phase", choices=["requirements", "design", "bugfix", "quick"]); x.add_argument("name"); x.add_argument("--human-ack", action="store_true", help="Confirma que un HUMANO ya reviso y aprobo el artifact"); x.set_defaults(func=cmd_spec_approve)
     x = sp.add_parser("validate"); x.add_argument("name"); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_spec_validate)
+    x = sp.add_parser("size"); x.add_argument("name"); x.set_defaults(func=cmd_spec_size)
     x = sp.add_parser("start"); x.add_argument("name"); x.set_defaults(func=cmd_spec_start)
     x = sp.add_parser("verify"); x.add_argument("name"); x.add_argument("--command", help="Gate legacy adicional"); x.add_argument("--gate", action="append", help="Gate adicional NOMBRE=COMANDO; repetible"); x.add_argument("--require-clean", action="store_true"); x.set_defaults(func=cmd_spec_verify)
+    x = sp.add_parser("dod"); x.add_argument("name"); x.set_defaults(func=cmd_spec_dod)
     x = sp.add_parser("archive"); x.add_argument("name"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_spec_archive)
     x = sp.add_parser("restore"); x.add_argument("name"); x.set_defaults(func=cmd_spec_restore)
     x = sp.add_parser("delete"); x.add_argument("name"); x.add_argument("--yes", "-y", action="store_true"); x.set_defaults(func=cmd_spec_delete)
 
     tk = sub.add_parser("task").add_subparsers(dest="task_cmd", required=True)
     x = tk.add_parser("list"); x.add_argument("name"); x.set_defaults(func=cmd_task_list)
+    x = tk.add_parser("plan"); x.add_argument("name"); x.set_defaults(func=cmd_task_plan)
+    x = tk.add_parser("affected"); x.add_argument("name"); x.add_argument("--file", required=True); x.set_defaults(func=cmd_task_affected)
+    x = tk.add_parser("next"); x.add_argument("name"); x.add_argument("--json", action="store_true"); x.set_defaults(func=cmd_task_next)
     x = tk.add_parser("done"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_done)
     x = tk.add_parser("undo"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_undo)
+
+    rs = sub.add_parser("research").add_subparsers(dest="research_cmd", required=True)
+    x = rs.add_parser("add"); x.add_argument("name"); x.add_argument("--url", required=True); x.add_argument("--authority", choices=["PRIMARY", "OFFICIAL", "STANDARD", "PEER-REVIEWED"], required=True); x.add_argument("--finding", required=True); x.add_argument("--impact", required=True); x.add_argument("--accessed"); x.set_defaults(func=cmd_research_add)
+    x = rs.add_parser("list"); x.add_argument("name"); x.set_defaults(func=cmd_research_list)
+
+    intel = sub.add_parser("intelligence").add_subparsers(dest="intel_cmd", required=True)
+    x = intel.add_parser("prompt"); x.add_argument("name"); x.add_argument("--phase"); x.set_defaults(func=cmd_intelligence_prompt)
+    x = intel.add_parser("record"); x.add_argument("phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "implementation"]); x.add_argument("name"); x.add_argument("--verdict", choices=["PASS", "CHANGES_REQUIRED"], required=True); x.add_argument("--agent", required=True); x.add_argument("--notes"); x.set_defaults(func=cmd_intelligence_record)
+    x = intel.add_parser("status"); x.add_argument("name"); x.add_argument("--phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "implementation"]); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_intelligence_status)
+
+    cor = sub.add_parser("correctness").add_subparsers(dest="correctness_cmd", required=True)
+    x = cor.add_parser("init"); x.add_argument("name"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_correctness_init)
+    x = cor.add_parser("check"); x.add_argument("name"); x.set_defaults(func=cmd_correctness_check)
+
+    con = sub.add_parser("contract").add_subparsers(dest="contract_cmd", required=True)
+    x = con.add_parser("init"); x.add_argument("name"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_contract_init)
+    x = con.add_parser("check"); x.add_argument("name"); x.set_defaults(func=cmd_contract_check)
+
+    rv = sub.add_parser("review").add_subparsers(dest="review_cmd", required=True)
+    x = rv.add_parser("packet"); x.add_argument("phase"); x.add_argument("name"); x.set_defaults(func=cmd_review_packet)
+    x = rv.add_parser("record"); x.add_argument("phase"); x.add_argument("name"); x.add_argument("--verdict", choices=["APPROVE", "CHANGES_REQUIRED"], required=True); x.add_argument("--reviewer", required=True); x.add_argument("--notes"); x.set_defaults(func=cmd_review_record)
+
+    adr = sub.add_parser("adr").add_subparsers(dest="adr_cmd", required=True)
+    x = adr.add_parser("new"); x.add_argument("title"); x.set_defaults(func=cmd_adr_new)
+    x = adr.add_parser("list"); x.set_defaults(func=cmd_adr_list)
+
+    ad = sub.add_parser("adapter").add_subparsers(dest="adapter_cmd", required=True)
+    x = ad.add_parser("install"); x.add_argument("agent", choices=["codex", "claude", "opencode"]); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_adapter_install)
+    x = ad.add_parser("uninstall"); x.add_argument("agent", choices=["codex", "claude", "opencode"]); x.set_defaults(func=cmd_adapter_uninstall)
+
+    cp = sub.add_parser("checkpoint").add_subparsers(dest="checkpoint_cmd", required=True)
+    x = cp.add_parser("create"); x.add_argument("name"); x.set_defaults(func=cmd_checkpoint_create)
+    x = cp.add_parser("list"); x.set_defaults(func=cmd_checkpoint_list)
+    x = cp.add_parser("diff"); x.add_argument("name"); x.set_defaults(func=cmd_checkpoint_diff)
+    x = cp.add_parser("restore"); x.add_argument("name"); x.add_argument("--yes", action="store_true"); x.set_defaults(func=cmd_checkpoint_restore)
 
     hk = sub.add_parser("hooks").add_subparsers(dest="hooks_cmd", required=True)
     x = hk.add_parser("install"); x.set_defaults(func=cmd_hooks_install)

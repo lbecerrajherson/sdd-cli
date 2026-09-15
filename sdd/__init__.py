@@ -1,3 +1,3 @@
 """sdd-cli: lightweight, auditable Spec-Driven Development workflow engine."""
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

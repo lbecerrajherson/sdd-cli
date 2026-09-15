@@ -9,14 +9,15 @@ from .core import approval_is_current, find_project_root, load_state
 from .parsers import parse_tasks
 
 SPEC_FILE_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9_.-])\.sdd[/\\]specs[/\\]([A-Za-z0-9_-]+)[/\\]((?:requirements|design|tasks)\.md|spec\.json)(?=$|[^A-Za-z0-9_.-])",
+    r"(?:^|[^A-Za-z0-9_.-])\.sdd[/\\]specs[/\\]([A-Za-z0-9_-]+)[/\\]((?:discovery|bugfix|requirements|design|tasks|properties|contracts)\.md|spec\.json)(?=$|[^A-Za-z0-9_.-])",
     re.IGNORECASE,
 )
 MANAGED_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9_.-])(?:\.codex[/\\]hooks\.json|\.sdd[/\\](?:bin|internal)[/\\])",
+    r"(?:^|[^A-Za-z0-9_.-])(?:\.codex[/\\]hooks\.json|\.sdd[/\\](?:bin|internal)[/\\]|"
+    r"\.sdd[/\\]specs[/\\][A-Za-z0-9_-]+[/\\](?:analysis|reviews)[/\\][^\s]+\.md)",
     re.IGNORECASE,
 )
-APPROVAL_CMD_RE = re.compile(r"\bsdd(?:\.exe)?\s+spec\s+approve\s+(?:requirements|design)\b", re.IGNORECASE)
+APPROVAL_CMD_RE = re.compile(r"\bsdd(?:\.exe)?\s+spec\s+approve\s+(?:requirements|design|bugfix|quick)\b", re.IGNORECASE)
 
 READ_WORDS = re.compile(r"^\s*(?:cat|type|more|less|head|tail|grep|rg|findstr|Get-Content|gc)\b", re.IGNORECASE)
 WRITE_WORDS = re.compile(
@@ -75,12 +76,12 @@ def guard_main() -> int:
     tool, arg_text = _tool_input(data)
     haystack = raw + "\n" + arg_text
 
-    if tool.lower() == "bash" or "shell" in tool.lower() or "exec" in tool.lower():
+    if tool.lower() in {"bash", "powershell"} or "shell" in tool.lower() or "exec" in tool.lower():
         command = arg_text
         if APPROVAL_CMD_RE.search(command):
-            return _deny("SDD: un agente no puede autoaprobar requirements/design. La aprobacion debe ejecutarla el humano.")
+            return _deny("SDD: un agente no puede autoaprobar gates SDD (requirements/design/bugfix/quick). La aprobacion debe ejecutarla el humano.")
         # `sdd task done/undo` and verification are managed mutations and are allowed.
-        if re.search(r"\bsdd(?:\.exe)?\s+(?:task\s+(?:done|undo)|spec\s+(?:validate|verify|status|start))\b", command, re.IGNORECASE):
+        if re.search(r"\bsdd(?:\.exe)?\s+(?:task\s+(?:done|undo|plan|affected)|spec\s+(?:validate|verify|status|start|readiness|analyze|advance|dod|size)|intelligence\s+prompt|drift)\b", command, re.IGNORECASE):
             return 0
         # A clearly read-only shell command is safe even if it names managed files.
         if READ_WORDS.search(command) and not WRITE_WORDS.search(command):
@@ -112,13 +113,45 @@ def guard_main() -> int:
 
     if artifact == "spec.json":
         return _deny("SDD: spec.json es estado administrado; usa comandos `sdd` en vez de editarlo.")
-    if artifact == "requirements":
-        # Requirements can be edited, but doing so after approval intentionally makes approval stale.
+    if artifact == "discovery":
         return 0
-    if artifact == "design" and not approval_is_current(spec_dir, state, "requirements"):
-        return _deny(f"SDD: design.md bloqueado. Requirements de '{name}' no estan aprobados o cambiaron desde la aprobacion.")
-    if artifact == "tasks" and not approval_is_current(spec_dir, state, "design"):
-        return _deny(f"SDD: tasks.md bloqueado. Design de '{name}' no esta aprobado o cambio desde la aprobacion.")
+    workflow = state.get("workflow", "requirements-first")
+    kind = state.get("kind", "feature")
+    phase = state.get("phase")
+    target = spec_dir / f"{artifact}.md"
+    locked = target.exists() and "<!-- SDD:LOCKED -->" in target.read_text(encoding="utf-8", errors="ignore")
+    if locked:
+        return _deny(f"SDD: {artifact}.md sigue bloqueado para phase={phase}. Usa la transicion CLI correspondiente.")
+    if artifact == "bugfix":
+        if kind != "bugfix" or phase == "discovery":
+            return _deny(f"SDD: bugfix.md no esta habilitado para '{name}'.")
+        return 0
+    if artifact == "requirements":
+        if kind == "bugfix":
+            return _deny("SDD: Bugfix Specs no usan requirements.md.")
+        return 0
+    if artifact == "design":
+        if kind == "bugfix":
+            if not approval_is_current(spec_dir, state, "bugfix"):
+                return _deny(f"SDD: design.md bloqueado. Bugfix analysis de '{name}' no esta aprobado/current.")
+        elif workflow == "design-first" and phase in {"design", "requirements"}:
+            return 0
+        elif workflow == "quick" and phase == "quick":
+            return 0
+        elif not approval_is_current(spec_dir, state, "requirements"):
+            return _deny(f"SDD: design.md bloqueado. Requirements de '{name}' no estan aprobados o cambiaron desde la aprobacion.")
+        return 0
+    if artifact == "tasks":
+        if workflow == "quick" and phase == "quick":
+            return 0
+        if not approval_is_current(spec_dir, state, "design"):
+            return _deny(f"SDD: tasks.md bloqueado. Design de '{name}' no esta aprobado o cambio desde la aprobacion.")
+        return 0
+    if artifact in {"properties", "contracts"}:
+        if workflow == "quick" and phase in {"quick", "tasks", "implementation"}:
+            return 0
+        if not approval_is_current(spec_dir, state, "design"):
+            return _deny(f"SDD: {artifact}.md requiere design aprobado/current.")
     return 0
 
 

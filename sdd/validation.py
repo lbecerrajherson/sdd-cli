@@ -4,12 +4,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .parsers import duplicate_task_ids, parse_design_decisions, parse_requirement_ids, parse_tasks
+from .parsers import duplicate_task_ids, parse_bugfix_ids, parse_design_decisions, parse_requirement_ids, parse_tasks
+from .planning import build_plan
 
 PLACEHOLDER_PATTERNS = [
     r"\[rol\]", r"\[funcionalidad\]", r"\[beneficio\]", r"\[evento\]",
     r"\[condicion\]", r"\[respuesta\]", r"_\.\.\._", r"\bTODO\b", r"\bTBD\b",
-    r"\[outcome\]", r"\[ruta",
+    r"\[outcome\]", r"\[ruta", r"\[user-visible", r"\[route-or-command",
+    r"\[condition\]", r"\[incorrect behavior\]", r"\[correct behavior\]", r"\[existing behavior",
+    r"\[decision title\]", r"\[test-file-or-command\]", r"\[consumer\]", r"\[provider\]",
 ]
 
 
@@ -115,6 +118,9 @@ def lint_tasks(text: str, requirement_ids: set[str], design_ids: set[str], stric
                 r.errors.append(f"slice {task.id} no declara _Design: ..._")
             if not task.evidence:
                 r.errors.append(f"slice {task.id} no declara _Evidence: ..._")
+            if not task.writes:
+                msg = f"slice {task.id} no declara _Writes: ..._ (usa none para read-only)"
+                (r.errors if strict else r.warnings).append(msg)
         invalid_req = task.requirements - requirement_ids
         if invalid_req:
             r.errors.append(f"tarea {task.id} referencia criterios inexistentes: {', '.join(sorted(invalid_req))}")
@@ -125,21 +131,61 @@ def lint_tasks(text: str, requirement_ids: set[str], design_ids: set[str], stric
     missing = requirement_ids - all_req_refs
     if missing:
         r.errors.append("criterios sin cobertura de tareas: " + ", ".join(sorted(missing)))
+    plan = build_plan(tasks)
+    r.errors.extend(plan.errors)
+    if plan.conflicts:
+        r.warnings.append("hay ownership conflicts que serializaran slices: " + "; ".join(plan.conflicts[:5]))
     return r
 
 
+
+def lint_bugfix(text: str) -> ValidationReport:
+    r = ValidationReport()
+    required = ["## Reproduction", "## Current Behavior", "## Expected Behavior", "## Unchanged Behavior", "## Scope and Constraints", "## Evidence"]
+    lower = text.lower()
+    for section in required:
+        if section.lower() not in lower:
+            r.errors.append(f"bugfix.md falta {section}")
+    if _placeholders(text):
+        r.errors.append("bugfix.md contiene placeholders/TODO sin resolver")
+    if "shall continue to" not in lower:
+        r.errors.append("bugfix.md debe declarar al menos un Unchanged Behavior con SHALL CONTINUE TO")
+    if not re.search(r"\bWHEN\b", text, re.I):
+        r.errors.append("bugfix.md debe expresar comportamientos observables con WHEN")
+    return r
+
 def validate_spec(spec_dir: Path, strict: bool = True) -> ValidationReport:
     r = ValidationReport()
-    req_path = spec_dir / "requirements.md"
+    state_path = spec_dir / "spec.json"
+    kind = "feature"
+    if state_path.exists():
+        try:
+            import json
+            kind = json.loads(state_path.read_text(encoding="utf-8")).get("kind", "feature")
+        except Exception:
+            pass
+
+    if kind == "bugfix":
+        source = spec_dir / "bugfix.md"
+        if not source.exists():
+            r.errors.append("falta bugfix.md")
+            return r
+        source_text = source.read_text(encoding="utf-8")
+        r.merge(lint_bugfix(source_text))
+        criterion_ids = parse_bugfix_ids(source_text)
+        if not criterion_ids:
+            r.errors.append("bugfix.md no produce IDs Cn/En/Un parseables")
+    else:
+        source = spec_dir / "requirements.md"
+        if not source.exists():
+            r.errors.append("falta requirements.md")
+            return r
+        source_text = source.read_text(encoding="utf-8")
+        r.merge(lint_requirements(source_text))
+        _, criterion_ids = parse_requirement_ids(source_text)
+
     des_path = spec_dir / "design.md"
     task_path = spec_dir / "tasks.md"
-    if not req_path.exists():
-        r.errors.append("falta requirements.md")
-        return r
-    req_text = req_path.read_text(encoding="utf-8")
-    req_report = lint_requirements(req_text)
-    r.merge(req_report)
-    _, criterion_ids = parse_requirement_ids(req_text)
     if des_path.exists() and "<!-- SDD:LOCKED -->" not in des_path.read_text(encoding="utf-8"):
         des_text = des_path.read_text(encoding="utf-8")
         r.merge(lint_design(des_text, criterion_ids))
@@ -147,3 +193,4 @@ def validate_spec(spec_dir: Path, strict: bool = True) -> ValidationReport:
         if task_path.exists() and "<!-- SDD:LOCKED -->" not in task_path.read_text(encoding="utf-8"):
             r.merge(lint_tasks(task_path.read_text(encoding="utf-8"), criterion_ids, design_ids, strict=strict))
     return r
+
