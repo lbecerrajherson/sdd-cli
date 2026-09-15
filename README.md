@@ -106,6 +106,7 @@ py -m pip install --user pipx
 py -m pipx ensurepath
 # open a new terminal after ensurepath if needed
 # pipx install .\sdd_cli-2.0.0-py3-none-any.whl
+#Directory (Example: cd Dowloads)
 py -m pipx install .\sdd_cli-2.0.0-py3-none-any.whl
 
 sdd --version
