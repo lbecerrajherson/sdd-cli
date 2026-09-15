@@ -85,6 +85,9 @@ VALID_TASKS = """# Implementation Plan: demo
   - _Requirements: 1.1, 1.2_
   - _Design: D1_
   - _Evidence: tests/test_reserva_api.py, tests/test_reserva_e2e.py_
+  - _Depends: none_
+  - _Writes: apps/api/**, apps/web/**_
+  - _Reads: packages/contracts/**_
 
 - [ ] 2. Slice: consultar reservas AIP por fecha
   - [ ] 2.1 Implementar consulta y endpoint GET
@@ -93,6 +96,9 @@ VALID_TASKS = """# Implementation Plan: demo
   - _Requirements: 2.1_
   - _Design: D2_
   - _Evidence: tests/test_agenda.py_
+  - _Depends: 1_
+  - _Writes: apps/api/**, apps/web/**_
+  - _Reads: packages/contracts/**_
 """
 
 

@@ -101,3 +101,15 @@ def test_post_tool_reports_tasks(project):
     make_spec(project, req_approved=True, design_approved=True)
     result = hook_run(project, patch(".sdd/specs/demo/tasks.md"), event="post-tool")
     assert result.returncode == 0 and "SDD tasks" in result.stdout
+
+def test_direct_semantic_analysis_edit_is_blocked(project):
+    make_spec(project)
+    result = hook_run(project, {"tool_name": "apply_patch", "tool_input": {"command": "*** Update File: .sdd/specs/demo/analysis/requirements.md"}})
+    assert result.returncode == 2
+
+def test_powershell_agent_autoapproval_is_blocked(project):
+    make_spec(project)
+    payload = {"tool_name": "PowerShell", "tool_input": {"command": "sdd spec approve requirements demo --human-ack"}}
+    result = hook_run(project, payload)
+    assert result.returncode == 2
+    assert "autoaprobar" in result.stderr

@@ -16,7 +16,7 @@ def test_new_creates_locked_artifacts(project):
     spec = project / ".sdd" / "specs" / "demo-feature"
     assert T.LOCK_MARK in (spec / "design.md").read_text()
     assert T.LOCK_MARK in (spec / "tasks.md").read_text()
-    assert load_state(spec)["phase"] == "requirements"
+    assert load_state(spec)["phase"] == "discovery"
 
 
 def test_requirements_approval_rejects_template(project):
@@ -118,7 +118,7 @@ def test_verify_passes_and_records_evidence(project):
     st = load_state(spec)
     assert st["phase"] == "verified"
     assert st["verification"]["status"] == "passed"
-    assert st["verification"]["artifact_hashes"]["tasks"]
+    assert st["verification"]["artifact_hashes"]["tasks.md"]
     assert st["verification"]["code_fingerprint"]
     current, reasons = verification_is_current(project, spec, st)
     assert current and not reasons

@@ -21,7 +21,8 @@ def test_guard_direct_covers_policy_paths(project, monkeypatch, capsys):
     make_spec(project)
     assert call(monkeypatch, payload(project, "Bash", "cat .sdd/specs/demo/design.md")) == 0
     assert call(monkeypatch, payload(project, "Bash", "echo x > .sdd/specs/demo/design.md")) == 2
-    assert "design.md bloqueado" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "design.md" in err and "bloqueado" in err
     assert call(monkeypatch, payload(project, "Bash", "sdd spec approve requirements demo --human-ack")) == 2
     assert call(monkeypatch, payload(project, "apply_patch", "*** Update File: .codex/hooks.json")) == 2
     assert call(monkeypatch, payload(project, "apply_patch", "*** Update File: .sdd/specs/demo/spec.json")) == 2

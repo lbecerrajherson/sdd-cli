@@ -23,7 +23,7 @@ def test_migrate_legacy_state():
     old = {"name": "x", "phase": "design", "requirements_approved": True,
            "requirements_hash": "abc", "design_approved": False, "verified": False}
     st = migrate_state(old)
-    assert st["schema_version"] == 1
+    assert st["schema_version"] == 2
     assert st["approvals"]["requirements"]["approved"] is True
     assert st["approvals"]["requirements"]["hash"] == "abc"
 
@@ -32,8 +32,8 @@ def test_load_state_persists_migration(project):
     spec = project / ".sdd" / "specs" / "x"; spec.mkdir()
     (spec / "spec.json").write_text('{"name":"x","phase":"requirements","requirements_approved":false,"design_approved":false}')
     st = load_state(spec)
-    assert st["schema_version"] == 1
-    assert '"schema_version": 1' in (spec / "spec.json").read_text()
+    assert st["schema_version"] == 2
+    assert '"schema_version": 2' in (spec / "spec.json").read_text()
 
 
 def test_approval_current_detects_drift(project):
@@ -50,3 +50,41 @@ def test_code_fingerprint_changes(project):
     p.write_text("x=2\n")
     b = code_fingerprint(project)
     assert a != b
+
+
+def test_code_fingerprint_ignores_generated_sdd_reports_in_git_repo(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "sdd-test@example.invalid"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "SDD Test"], cwd=tmp_path, check=True)
+    (tmp_path / "app.py").write_text("x=1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "initial"], cwd=tmp_path, check=True)
+
+    before = code_fingerprint(tmp_path)
+    reports = tmp_path / ".sdd" / "reports"
+    reports.mkdir(parents=True)
+    (reports / "demo.html").write_text("<h1>generated</h1>", encoding="utf-8")
+    after = code_fingerprint(tmp_path)
+
+    assert after == before
+
+
+def test_code_fingerprint_still_tracks_steering_in_git_repo(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "sdd-test@example.invalid"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "SDD Test"], cwd=tmp_path, check=True)
+    (tmp_path / "app.py").write_text("x=1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "initial"], cwd=tmp_path, check=True)
+
+    before = code_fingerprint(tmp_path)
+    steering = tmp_path / ".sdd" / "steering"
+    steering.mkdir(parents=True)
+    (steering / "tech.md").write_text("# Tech\n", encoding="utf-8")
+    after = code_fingerprint(tmp_path)
+
+    assert after != before
