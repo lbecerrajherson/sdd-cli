@@ -136,7 +136,7 @@ def discovery_md(name: str, idea: str = "") -> str:
     return f"""# Discovery: {name}
 
 ## Idea
-{idea.strip() if idea.strip() else '[describe the initial idea in the user\'s own terms]'}
+{idea.strip() if idea.strip() else "[describe the initial idea in the user's own terms]"}
 
 ## Problem
 [describe the observable problem, not a solution]
