@@ -1,6 +1,6 @@
-# Compatibility and industry criteria
+# SDD-CLI 3.0 — Compatibility and industry criteria
 
-This document records the external behaviors SDD-CLI 2.0 deliberately aligns with. It is not a claim of binary or UI compatibility with another product.
+This document records the external behaviors SDD-CLI 3.0 deliberately aligns with. It is not a claim of binary or UI compatibility with another product.
 
 ## Kiro
 

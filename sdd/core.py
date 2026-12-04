@@ -15,9 +15,9 @@ SDD_DIR_NAME = ".sdd"
 STEERING_DIR = "steering"
 SPECS_DIR = "specs"
 STATE_FILE = "spec.json"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
-PHASES = ("discovery", "bugfix", "quick", "requirements", "design", "tasks", "implementation", "verified")
+PHASES = ("discovery", "bugfix", "quick", "requirements", "design", "tasks", "implementation", "verified", "done")
 
 
 def now_iso() -> str:
@@ -104,6 +104,9 @@ def new_state(name: str, *, kind: str = "feature", workflow: str = "requirements
         "created_at": now,
         "updated_at": now,
         "phase": start_phase,
+        "steering_baseline": None,
+        "task_runtime": {"active": None, "checks": {}},
+        "regression": {"baseline_id": None, "status": "never", "last_check_at": None},
         "intelligence": {"readiness": "unknown", "last_analysis_at": None, "score": None},
         "approvals": {
             "requirements": {"approved": False, "approved_at": None, "hash": None},
@@ -135,6 +138,9 @@ def migrate_state(data: dict, name: str | None = None) -> dict:
         state.setdefault("review_policy", "recommended")
         state.setdefault("intelligence_policy", "recommended")
         state.setdefault("intelligence", {"readiness": "unknown", "last_analysis_at": None, "score": None})
+        state.setdefault("steering_baseline", None)
+        state.setdefault("task_runtime", {"active": None, "checks": {}})
+        state.setdefault("regression", {"baseline_id": None, "status": "never", "last_check_at": None})
         for key in ("requirements", "design", "bugfix", "quick"):
             state.setdefault("approvals", {}).setdefault(key, {"approved": False, "approved_at": None, "hash": None})
         state.setdefault("verification", {}).setdefault("dependency_fingerprint", None)
@@ -269,13 +275,12 @@ def _git_fingerprint(root: Path) -> str | None:
             return None
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
                                 capture_output=True, check=False).stdout
-        # Spec artifacts are fingerprinted separately, and generated reports must never
-        # invalidate a successful verification. Steering/adapters remain part of the
-        # project fingerprint because changing them can alter agent behaviour.
+        # Code fingerprint excludes generated/runtime `.sdd` state. Authoritative
+        # steering/decisions/integrations are hashed explicitly below so they still
+        # invalidate code verification when engineering rules/contracts change.
         diff = subprocess.run([
             "git", "diff", "--binary", "HEAD", "--", ".",
-            ":(exclude).sdd/specs",
-            ":(exclude).sdd/reports",
+            ":(exclude).sdd",
         ], cwd=root, capture_output=True, check=False).stdout
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard"], cwd=root,
@@ -284,17 +289,24 @@ def _git_fingerprint(root: Path) -> str | None:
         h = hashlib.sha256(commit + b"\0" + diff)
         for rel in sorted(untracked):
             p = root / rel
-            if (
-                not p.is_file()
-                or rel.startswith(".sdd/specs/")
-                or rel.startswith(".sdd/reports/")
-            ):
+            if not p.is_file() or rel.startswith(".sdd/"):
                 continue
             h.update(rel.encode("utf-8", errors="replace") + b"\0")
             try:
                 h.update(p.read_bytes())
             except OSError:
                 pass
+        for sub in ("steering", "decisions", "integrations"):
+            d = root / ".sdd" / sub
+            if not d.exists():
+                continue
+            for p in sorted(x for x in d.rglob("*") if x.is_file()):
+                rel = p.relative_to(root).as_posix()
+                h.update(rel.encode("utf-8") + b"\0")
+                try:
+                    h.update(p.read_bytes())
+                except OSError:
+                    pass
         return h.hexdigest()
     except OSError:
         return None

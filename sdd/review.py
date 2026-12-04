@@ -6,7 +6,16 @@ from .core import atomic_write_text, now_iso, sha256_file, code_fingerprint
 
 
 def review_packet(root: Path, spec_dir: Path, phase: str) -> str:
-    return f"""# Independent Review Packet — {spec_dir.name}\n\nReview target: {phase}\n\nAct as an independent reviewer. Do not assume the author/implementer is correct.\nRead steering and spec artifacts. For implementation review, inspect the actual diff/tests/evidence.\nClassify findings as BLOCKER, MAJOR, MINOR or NOTE. Check correctness, missing edge cases, security, maintainability, observability, regression risk and traceability.\nDo not modify approvals. Return a concise verdict: APPROVE or CHANGES_REQUIRED, with evidence.\n"""
+    return f"""# Paquete de Review Independiente — {spec_dir.name}
+
+Target: {phase}
+
+Actúa como reviewer independiente y adversarial cuando corresponda. No asumas que el autor/implementador está en lo correcto.
+Lee steering, ADRs y artifacts de la spec. Para implementation inspecciona diff real, tests y evidencia.
+Clasifica findings como BLOCKER, MAJOR, MINOR o NOTE. Revisa correctness, acceptance criteria, regresión, seguridad, arquitectura, mantenibilidad, observabilidad, fallos y trazabilidad.
+Intenta romper los supuestos relevantes; distingue preferencias de defectos reales.
+No modifiques approvals. Devuelve un veredicto conciso: APPROVE o CHANGES_REQUIRED, con evidencia. Responde en español.
+"""
 
 
 def record_review(root: Path, spec_dir: Path, phase: str, verdict: str, reviewer: str, notes: str) -> Path:

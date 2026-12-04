@@ -60,7 +60,7 @@ def test_new_v2_creates_discovery_research_and_policy(project):
     assert (spec / "discovery.md").exists()
     assert (spec / "research.md").exists()
     st = load_state(spec)
-    assert st["schema_version"] == 2
+    assert st["schema_version"] == 3
     assert st["phase"] == "discovery"
     assert st["research_policy"] == "required"
     assert st["review_policy"] == "required"
@@ -76,8 +76,8 @@ def test_discovery_required_research_can_live_in_research_artifact():
 def test_intelligence_prompt_requires_current_primary_research():
     p = industry_research_prompt("demo", "discovery", "idea")
     assert "PRIMARY/OFFICIAL" in p
-    assert "FACT, INFERENCE, ASSUMPTION, RISK and DECISION" in p
-    assert "Do not merely agree" in p
+    assert all(label in p for label in ["FACT", "INFERENCE", "ASSUMPTION", "RISK", "DECISION"])
+    assert "No asientas automáticamente" in p
 
 
 def test_dependency_plan_waves_and_write_conflict(tmp_path):

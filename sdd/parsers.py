@@ -14,6 +14,7 @@ EVIDENCE_RE = re.compile(r"^\s*-?\s*_Evidence:\s*(.+?)_\s*$", re.IGNORECASE | re
 DEPENDS_RE = re.compile(r"^\s*-?\s*_Depends:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 WRITES_RE = re.compile(r"^\s*-?\s*_Writes:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 READS_RE = re.compile(r"^\s*-?\s*_Reads:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
+TYPE_RE = re.compile(r"^\s*-?\s*_Type:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 PROPERTIES_RE = re.compile(r"^\s*-?\s*_Properties:\s*(.+?)_\s*$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -31,6 +32,7 @@ class Task:
     writes: list[str] = field(default_factory=list)
     reads: list[str] = field(default_factory=list)
     properties: set[str] = field(default_factory=set)
+    task_type: str = "slice"
 
 
 def _scalar(value: str):
@@ -99,6 +101,9 @@ def parse_tasks(text: str) -> list[Task]:
         task.writes = parse_csv_values(block, WRITES_RE)
         task.reads = parse_csv_values(block, READS_RE)
         task.properties = {x.upper() for x in parse_reference_values(block, PROPERTIES_RE)}
+        types = parse_reference_values(block, TYPE_RE)
+        if types:
+            task.task_type = sorted(types)[0].lower()
     return raw
 
 

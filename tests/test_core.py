@@ -23,7 +23,7 @@ def test_migrate_legacy_state():
     old = {"name": "x", "phase": "design", "requirements_approved": True,
            "requirements_hash": "abc", "design_approved": False, "verified": False}
     st = migrate_state(old)
-    assert st["schema_version"] == 2
+    assert st["schema_version"] == 3
     assert st["approvals"]["requirements"]["approved"] is True
     assert st["approvals"]["requirements"]["hash"] == "abc"
 
@@ -32,8 +32,8 @@ def test_load_state_persists_migration(project):
     spec = project / ".sdd" / "specs" / "x"; spec.mkdir()
     (spec / "spec.json").write_text('{"name":"x","phase":"requirements","requirements_approved":false,"design_approved":false}')
     st = load_state(spec)
-    assert st["schema_version"] == 2
-    assert '"schema_version": 2' in (spec / "spec.json").read_text()
+    assert st["schema_version"] == 3
+    assert '"schema_version": 3' in (spec / "spec.json").read_text()
 
 
 def test_approval_current_detects_drift(project):

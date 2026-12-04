@@ -12,22 +12,24 @@ inclusion: always
 
 # Product
 
-## Purpose
-_Describe the real problem, users and measurable value._
+## Problem
+_Describe the real problem this product solves._
 
-## Target users
-_Define roles/personas that materially affect requirements._
+## Users
+_Define actors/roles that materially affect behavior._
 
-## Key capabilities
-_List capabilities that already exist. Do not invent them._
+## Outcomes
+_Define measurable user/business outcomes._
 
-## Business goals and non-goals
-_State measurable goals and explicit non-goals._
+## Scope
+_List stable product capabilities and boundaries._
 
-## Domain language
+## Out of Scope
+_State explicit non-goals and systems that remain authoritative elsewhere._
+
+## Domain Language
 _Define terms whose meaning must stay consistent across specs and code._
 """
-
 
 def tech_md() -> str:
     return """---
@@ -95,14 +97,24 @@ description: Apply when work touches authentication, authorization, personal dat
 
 # Secure Development
 
-- Treat security as part of requirements, design, implementation and verification, not a final scan.
-- Prefer least privilege, deny by default, explicit authorization and server-side enforcement.
-- Model trust boundaries and abuse cases for material changes.
-- Never log secrets or sensitive payloads unnecessarily.
-- Record security-relevant decisions and regression tests.
-- When security guidance depends on current standards or vendor behavior, research authoritative current sources before deciding.
-"""
+## Identity
+_Define identity sources, proofing/verification and institutional identity lifecycle._
 
+## Authentication
+_Define authentication mechanisms, recovery, sessions, MFA/SSO requirements and failure behavior._
+
+## Authorization
+_Define authorization authority, RBAC/ABAC rules, protected/system permissions and server-side enforcement._
+
+## Data Protection
+_Define data classification, minimization, retention, privacy and audit expectations._
+
+## Secrets
+_Define secret storage, rotation, exposure prevention and logging restrictions._
+
+## Threat and Abuse Baseline
+_Define recurring trust boundaries/abuse cases that apply across features. Feature-specific threats stay in specs._
+"""
 
 def observability_md() -> str:
     return """---
@@ -113,13 +125,21 @@ description: Apply to production behavior, APIs, asynchronous processing, extern
 
 # Observability
 
-- Define how operators will know the feature is healthy and how failures will be diagnosed.
-- Prefer structured logs, meaningful metrics and trace correlation where applicable.
-- Avoid high-cardinality or sensitive telemetry.
-- Make error paths observable, not only success paths.
-- Reuse project/OpenTelemetry naming conventions when available.
-"""
+## Logging
+_Define structured logging, correlation and sensitive-data restrictions._
 
+## Metrics
+_Define health/business/technical metrics and cardinality policy._
+
+## Audit
+_Define which privileged/business actions require durable audit evidence._
+
+## Tracing
+_Define trace/correlation expectations for APIs, jobs and integrations when applicable._
+
+## Alerts and Operations
+_Define actionable alerting rules, ownership and links to runbooks for critical capabilities._
+"""
 
 def custom_steering_md(title: str, inclusion: str, pattern: str | None, description: str | None = None) -> str:
     front = ["---", f"inclusion: {inclusion}"]
@@ -136,7 +156,7 @@ def discovery_md(name: str, idea: str = "") -> str:
     return f"""# Discovery: {name}
 
 ## Idea
-{idea.strip() if idea.strip() else "[describe the initial idea in the user's own terms]"}
+{idea.strip() if idea.strip() else '[describe the initial idea in the user\'s own terms]'}
 
 ## Problem
 [describe the observable problem, not a solution]
@@ -379,7 +399,7 @@ def tasks_md(name: str) -> str:
 
 <!--
 Plan small vertical slices that can be demonstrated and verified end-to-end.
-Each root slice MUST declare Requirements, Design, Evidence, Depends and Writes.
+Each root task MUST declare Type, Requirements, Design, Evidence, Depends and Writes. Prefer Type: slice; use enabling/migration/operational only when they deliver independently verifiable support work.
 Writes enables safe conflict analysis for parallel scheduling. Use `none` if a slice is read-only.
 Use `sdd task plan {name}` before parallel work and `sdd task done {name} <id>` for completion.
 -->
@@ -389,12 +409,38 @@ Use `sdd task plan {name}` before parallel work and `sdd task done {name} <id>` 
   - [ ] 1.2 Add/update integration or contract tests
   - [ ] 1.3 Implement the minimum UI/client/consumer behavior when applicable
   - [ ] 1.4 Run slice verification and independent review of acceptance criteria
+  - _Type: slice_
   - _Requirements: 1.1_
   - _Design: D1_
   - _Evidence: tests/[route-or-command]_
   - _Depends: none_
   - _Writes: apps/api/**, apps/web/**_
   - _Reads: packages/contracts/**_
+"""
+
+
+def regression_md(name: str) -> str:
+    return f"""# Regression Safety: {name}
+
+## New Behavior
+- [describe behavior newly introduced by this spec]
+
+## Changed Behavior
+- [describe existing behavior intentionally changed by this spec]
+
+## Unchanged Behavior
+- U1 [existing behavior that MUST continue to work]
+  - Evidence: [test/contract/check that proves preservation]
+
+## Regression Surfaces
+- Functional: [related capabilities]
+- Contract: [APIs/events/schemas]
+- Security: [authn/authz/data]
+- Architecture: [boundaries/dependencies]
+- Data: [migrations/invariants]
+- Operational: [logs/metrics/runbooks]
+
+This artifact is not a promise that tests catch everything. `sdd regression check {name}` combines this declaration with baseline/current evidence.
 """
 
 
@@ -443,6 +489,7 @@ def agents_block(steering_sections: list[str], specs_dir: str, hooks_enabled: bo
         "- When a material decision depends on current external facts, standards, security guidance, framework/API behavior, regulation or industry practice, research current primary/official sources and record them in discovery before recommending the decision.",
         "- Ask one blocking clarification at a time only when repository evidence/research cannot safely resolve it.",
         "- Prefer the smallest coherent scope and vertical increments that can be tested end-to-end.",
+        "- Classify unknowns: infer from project evidence when safe; ask only blocking business/design decisions; research changing external facts; challenge unjustified risky choices; otherwise continue.",
         "",
         "## Non-negotiable workflow",
         "1. Discovery/readiness for new non-trivial specs; analyze coherence before requirements/design.",
@@ -453,6 +500,8 @@ def agents_block(steering_sections: list[str], specs_dir: str, hooks_enabled: bo
         "6. Run `sdd task plan <name>` before parallel work; never parallelize write-conflicting slices.",
         "7. `sdd spec verify <name>` is closure: current approvals, strict traceability, all tasks done, correctness/contracts when configured, and quality gates passing.",
         "8. Drift after verification requires re-evaluation/re-verification.",
+        "9. No-regression is global: every change must prove intended new/changed behavior without silently breaking preserved behavior.",
+        "10. Commands are English; human-facing explanations should be Spanish when interacting with the user.",
         "",
         "## Integrity rules",
         "- Never edit `.sdd/specs/*/spec.json`, adapter hook files, or SDD-managed state directly.",

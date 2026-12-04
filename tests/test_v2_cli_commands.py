@@ -178,13 +178,21 @@ def test_full_feature_cli_surface(project, capsys):
     )
     run("contract", "check", "demo")
 
-    for tid in ["1.1", "1.2", "1.3", "1.4", "1", "2.1", "2.2", "2.3", "2"]:
-        run("task", "done", "demo", tid)
-    run("task", "undo", "demo", "2.3")
-    run("task", "done", "demo", "2.3")
-    run("task", "done", "demo", "2")
+    # v3 lifecycle: establish pre-change regression baseline, work one root slice,
+    # check regression/scope, then complete it. Legacy `task done` remains hidden
+    # for compatibility but cannot bypass regression safety.
+    run("task", "start", "demo", "1")
+    (project / "apps/api/src/reservations").mkdir(parents=True, exist_ok=True)
+    (project / "apps/api/src/reservations/service.py").write_text("x=1\n", encoding="utf-8")
+    run("task", "check", "demo", "1")
+    run("task", "complete", "demo", "1")
 
-    (project / "app.py").write_text("x=1\n", encoding="utf-8")
+    run("task", "start", "demo", "2")
+    (project / "apps/web/src/reservations").mkdir(parents=True, exist_ok=True)
+    (project / "apps/web/src/reservations/view.ts").write_text("export const ok = true;\n", encoding="utf-8")
+    run("task", "check", "demo", "2")
+    run("task", "complete", "demo", "2")
+
     run("review", "packet", "implementation", "demo")
     run("review", "record", "implementation", "demo", "--verdict", "APPROVE", "--reviewer", "independent-agent", "--notes", "No blocker")
     run("spec", "verify", "demo")
