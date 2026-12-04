@@ -1,589 +1,347 @@
-# SDD-CLI 2.0
+# SDD-CLI 3.0
 
-SDD-CLI is an **intelligent, auditable, multi-agent Spec-Driven Development workflow engine**. It keeps the project specification independent from any single coding agent, while adapters integrate the same workflow with Codex, Claude Code and OpenCode.
+SDD-CLI es un motor de **Spec-Driven Development auditable, multiagente y orientado a ingeniería profesional**. Mantiene steering, decisiones, specs, regresión, evidencia y gates independientes del agente de código; Codex, Claude Code y OpenCode se conectan mediante adapters.
 
-The core idea is simple:
+Los **comandos son en inglés**. La **salida humana es en español** por defecto.
 
-```text
-vague idea
-   -> discovery + current industry research when material
-   -> semantic/deterministic analysis
-   -> requirements or bugfix analysis
-   -> design
-   -> vertical-slice task graph
-   -> implementation
-   -> correctness/contracts/review/quality gates
-   -> verified evidence
-```
+## Qué cambia en v3
 
-SDD-CLI does **not** pretend a regex linter is artificial intelligence. Deterministic checks belong to the CLI; semantic judgment and current web research belong to the connected agent. The CLI turns that reasoning into versioned, hash-bound evidence so it can be audited and invalidated when artifacts change.
+V3 conserva el núcleo de v2 y añade cinco ideas centrales:
 
-## 2.0 highlights
+1. **Profiles de rigor** (`prototype`, `standard`, `production`, `high-assurance`) separados del dominio.
+2. **Steering libre pero gobernado**: editar → analyze/refine opcional → validate → diff → confirm.
+3. **No-regression policy**: todo cambio debe preservar explícitamente lo que ya funciona.
+4. **Gobernanza transversal**: ADRs, riesgos, integrations/source-of-truth, assumptions, debt, waivers, coherence e impact.
+5. **UX profesional**: colores semánticos, estado visual IDE y siguientes pasos ordenados.
 
-- Discovery/idea refinement before requirements.
-- Research policy (`required`, `recommended`, `off`) with structured evidence and source freshness checks.
-- Semantic analysis records bound by hash to the artifact reviewed.
-- Requirements-First, Design-First and Quick Feature Specs.
-- Bugfix Specs with current/expected/unchanged behavior and regression strategy.
-- Deterministic requirement/design coherence checks plus deep agent review packets.
-- Requirement -> Design -> Slice -> Evidence traceability.
-- Vertical slices with dependency DAG, `_Depends`, `_Writes`, `_Reads`, runnable-slice selection and conservative parallel waves.
-- Property-based/correctness artifact (`properties.md`).
-- Integration-contract artifact (`contracts.md`).
-- Definition of Ready and Definition of Done.
-- Human approvals separated from AI analysis/review.
-- Independent implementation review policy.
-- Drift detection for artifacts, implementation and dependency lockfiles.
-- ADRs, security steering, observability steering and configurable quality gates.
-- Git-native checkpoints.
-- Local HTML status report.
-- Non-destructive adapters for Codex, Claude Code and OpenCode.
+Las decisiones consolidadas y las propuestas descartadas están en [`docs/V3_DECISIONS.md`](docs/V3_DECISIONS.md).
 
-## Architecture at a glance
+## Arquitectura
 
 ```text
-                         .sdd/  (source of truth)
-                                  |
-                         +--------+--------+
-                         |    SDD Core     |
-                         | state / gates   |
-                         | validation      |
-                         | traceability    |
-                         +--------+--------+
-                                  |
-             +--------------------+--------------------+
-             |                    |                    |
-         Codex adapter       Claude adapter       OpenCode adapter
-             |                    |                    |
-          .codex/              .claude/             .opencode/
+                          .sdd/  (source of truth)
+                                   |
+                         +---------+---------+
+                         |      SDD Core     |
+                         | state / gates     |
+                         | regression        |
+                         | coherence / impact|
+                         +---------+---------+
+                                   |
+        +--------------------------+-------------------------+
+        |                          |                         |
+   Codex adapter              Claude adapter           OpenCode adapter
+        |                          |                         |
+     .codex/                    .claude/                  .opencode/
+
+                                   |
+                         .sdd/status.json
+                         (derived projection)
+                                   |
+                         SDD IDE Companion
+                      (optional, never authoritative)
 ```
 
-`.sdd/` belongs to the **project**, not to Codex/Claude/OpenCode. Agent-specific files are adapters only.
-
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full model.
-
-## Requirements
+## Requisitos
 
 - Python 3.10+
-- Git strongly recommended
-- The coding agent you intend to use (Codex, Claude Code and/or OpenCode)
-- Project-specific toolchain for your actual quality gates (Node, Java, .NET, Docker, databases, etc.)
+- Git recomendado
+- Sin dependencias Python obligatorias en runtime. El CLI incluye color ANSI nativo; `rich` es opcional (`sdd-cli[pretty]`).
+- La toolchain de tu proyecto para sus quality gates
 
-SDD-CLI itself has no runtime third-party Python dependencies.
+## Instalación
 
-## Install for SDD-CLI development
-
-```bash
-git clone <your-repository>
-cd sdd-cli
-python -m venv .venv
-```
-
-Windows PowerShell:
+En PowerShell, abre la carpeta donde guardaste el archivo `.whl`. Si lo guardaste en Descargas, usa `cd "$HOME\Downloads"`.
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-python -m pytest -q --ignore=tests/test_hooks.py --cov=sdd --cov-report=term-missing --cov-fail-under=85
-python -m pytest -q tests/test_hooks.py
-```
-
-Linux/macOS:
-
-```bash
-source .venv/bin/activate
-python -m pip install -e '.[dev]'
-python -m pytest -q --ignore=tests/test_hooks.py --cov=sdd --cov-report=term-missing --cov-fail-under=85
-python -m pytest -q tests/test_hooks.py
-```
-
-## Install as a global CLI
-
-For a CLI, prefer an isolated manager such as `pipx`:
-
-```powershell
-py -m pip install --user pipx
-py -m pipx ensurepath
-# open a new terminal after ensurepath if needed
-# pipx install .\sdd_cli-2.0.0-py3-none-any.whl
-#Directory (Example: cd Dowloads)
-py -m pipx install .\sdd_cli-2.0.0-py3-none-any.whl
-
+py -m pipx install .\sdd_cli-3.0.0-py3-none-any.whl
 sdd --version
 ```
 
-Expected:
+Para actualizar desde v2:
 
-```text
-sdd-cli 2.0.0
-```
-
-## Initialize a project
-
-```bash
-cd your-project
-sdd init
-sdd steering init
-```
-
-Complete the project steering:
-
-- `.sdd/steering/product.md`
-- `.sdd/steering/tech.md`
-- `.sdd/steering/structure.md`
-- `.sdd/steering/security.md`
-- `.sdd/steering/observability.md`
-
-Then:
-
-```bash
-sdd steering sync
+```powershell
+py -m pipx install --force .\sdd_cli-3.0.0-py3-none-any.whl
+sdd --version
 sdd doctor
 ```
 
-Install only the adapter(s) you use:
+Esperado:
 
-```bash
+```text
+sdd-cli 3.0.0
+```
+
+## Inicializar
+
+```powershell
+sdd init --profile production --domain education
+```
+
+Profiles:
+
+- `prototype`: experimentación/PoC; controles ligeros.
+- `standard`: aplicación mantenible normal.
+- `production`: sistema real; regression/review/evidencia reforzados.
+- `high-assurance`: controles adicionales para sistemas de mayor criticidad.
+
+`--domain` es opcional y solo aporta contexto; no selecciona stack ni integraciones.
+
+## Steering
+
+Archivos base:
+
+```text
+.sdd/steering/
+  product.md
+  tech.md
+  structure.md
+  security.md
+  observability.md
+```
+
+Un experto puede editarlos directamente. `refine` es opcional.
+
+```powershell
+sdd steering status
+sdd steering analyze all
+sdd steering analyze security --focus authorization
+sdd steering refine security --focus authentication
+sdd steering validate all
+sdd steering diff
+sdd steering confirm --human-ack
+```
+
+Flujo:
+
+```text
+edición libre → analyze → validate → diff → confirm → baseline
+                 ↑
+              refine opcional
+```
+
+## Spec lifecycle
+
+Crear feature:
+
+```powershell
+sdd spec new autenticacion --workflow requirements-first
+```
+
+Crear bugfix:
+
+```powershell
+sdd spec new stale-role-session --type bugfix
+```
+
+Flujo principal:
+
+```text
+Discovery
+  ↓
+Requirements → aprobación humana
+  ↓
+Design → aprobación humana
+  ↓
+Planning / vertical slices
+  ↓
+Implementation
+  ↓
+Regression + Verification
+  ↓
+Definition of Done
+```
+
+Comandos habituales:
+
+```powershell
+sdd spec status autenticacion
+sdd spec refine autenticacion --phase discovery
+sdd spec analyze autenticacion --phase requirements
+sdd spec readiness autenticacion
+sdd spec approve requirements autenticacion --human-ack
+sdd spec approve design autenticacion --human-ack
+sdd spec verify autenticacion
+sdd spec dod autenticacion
+```
+
+## Planning e implementación vertical
+
+```powershell
+sdd task plan autenticacion
+sdd task analyze autenticacion
+sdd task validate autenticacion
+sdd task waves autenticacion
+sdd task next autenticacion
+sdd task start autenticacion 1
+sdd task check autenticacion 1
+sdd task complete autenticacion 1
+```
+
+Las slices declaran dependencias y ownership (`_Depends`, `_Writes`, `_Reads`). Un agente no debe ampliar silenciosamente el scope para acomodar su implementación.
+
+## Regression safety
+
+V3 trata “no romper lo existente” como una invariante:
+
+```powershell
+sdd regression baseline autenticacion
+sdd regression status autenticacion
+sdd regression check autenticacion
+```
+
+La verificación distingue comportamiento nuevo, cambiado y preservado, y puede invalidar evidencia stale cuando cambia el código relevante.
+
+## Gobernanza transversal
+
+### Coherencia e impacto
+
+```powershell
+sdd coherence
+sdd coherence --spec autenticacion
+sdd impact ADR-001
+sdd related autenticacion
+sdd why ADR-001
+sdd context autenticacion
+```
+
+### Decisions / ADR
+
+```powershell
+sdd decision new "Moodle SSO via OIDC"
+sdd decision list
+sdd decision analyze ADR-001
+sdd decision accept ADR-001 --human-ack
+sdd decision supersede ADR-001 ADR-010 --human-ack
+```
+
+### Risks
+
+```powershell
+sdd risk add "Privilege escalation" --severity high
+sdd risk list
+sdd risk analyze RISK-001
+sdd risk update RISK-001 mitigated --mitigation "Protected permissions"
+```
+
+### Integrations / source of truth
+
+```powershell
+sdd integration add moodle --purpose "LMS" --auth OIDC
+sdd integration show moodle
+sdd integration analyze moodle
+sdd integration validate moodle
+```
+
+### Assumptions, debt y waivers
+
+```powershell
+sdd assumption add "Teachers have stable institutional IDs"
+sdd debt add "Temporary duplicated permission mapping" --severity medium --target v3.1
+sdd waiver add independent-review --reason "Emergency hotfix" --expires 2026-09-20 --approved-by lead --human-ack
+```
+
+## Research e intelligence
+
+Research conserva provenance y freshness:
+
+```powershell
+sdd research add autenticacion --url <URL> --authority OFFICIAL --finding "..." --impact "..."
+sdd research check autenticacion
+sdd research refresh autenticacion
+```
+
+El protocolo semántico distingue `FACT`, `INFERENCE`, `ASSUMPTION`, `RISK` y `DECISION`, y decide entre `INFER`, `ASK`, `RESEARCH`, `CHALLENGE` y `CONTINUE`.
+
+```powershell
+sdd intelligence prompt autenticacion --phase discovery
+sdd intelligence record discovery autenticacion --verdict PASS --agent codex-reviewer
+sdd intelligence project-status
+```
+
+## Release
+
+```powershell
+sdd release readiness
+sdd release readiness --full
+sdd release create 3.0.0 --human-ack
+sdd release show 3.0.0
+```
+
+Crear un release baseline no despliega producción; deployment pertenece a la plataforma CI/CD elegida.
+
+## Adapters
+
+```powershell
+sdd adapter list
 sdd adapter install codex
 sdd adapter install claude
 sdd adapter install opencode
-```
-
-Adapters preserve unrelated configuration when possible. They are removable:
-
-```bash
+sdd adapter sync codex
 sdd adapter uninstall codex
-sdd adapter uninstall claude
-sdd adapter uninstall opencode
 ```
 
-### Codex trust
+`.sdd/` permanece vendor-neutral.
 
-Current Codex requires non-managed project hooks to be reviewed/trusted. After installing the Codex adapter, open `/hooks` in Codex and review the exact current hook definitions. Changed hook definitions require review again.
+## Estados visuales
 
-## Start from a vague idea
+| Estado | Color/símbolo |
+|---|---|
+| completado/aprobado | `✓` verde |
+| pendiente/revisión | `!` naranja |
+| stale | `↻` naranja |
+| inválido/crítico | `✗` rojo |
+| bloqueado | `⛔` rojo |
+| no iniciado | `○` gris |
+| N/A/histórico | `–` gris |
+| en progreso | `◐` cyan |
 
-For non-trivial work, create a spec from the idea rather than coding immediately:
+El color expresa **estado**, no si algo es required/optional.
 
-```bash
-sdd spec new reserva-aip \
-  --idea "Los docentes necesitan reservar las aulas AIP" \
-  --research required \
-  --review required \
-  --intelligence required
+## Siguientes pasos
+
+Las salidas importantes respetan primero la **secuencia lógica de ejecución**. Cada acción conserva una etiqueta (`BLOCKING`, `REQUIRED`, `CURRENT`, `RECOMMENDED`, etc.) para indicar criticidad, pero esa etiqueta nunca reordena pasos dependientes. Las acciones opcionales aparecen separadas al final; el usuario no debe adivinar cuál comando va primero.
+
+## IDE Companion
+
+`ide/vscode/` contiene la extensión opcional compatible con VS Code/Kiro. Lee `.sdd/status.json` y decora archivos/carpetas. No puede aprobar requisitos, confirmar steering ni modificar gates.
+
+## Automatización
+
+Salida humana:
+
+```powershell
+sdd status
 ```
 
-This starts in `discovery` and creates:
+Salida machine-readable:
 
-```text
-.sdd/specs/reserva-aip/
-  discovery.md
-  research.md
-  requirements.md   # initially locked
-  design.md         # initially locked
-  tasks.md          # initially locked
-  spec.json
+```powershell
+sdd status --json
 ```
 
-Ask the connected agent to perform the SDD intelligence protocol:
+También existen:
 
-```bash
-sdd intelligence prompt reserva-aip --phase discovery
+```powershell
+sdd --quiet ...
+sdd --no-color ...
 ```
 
-When a material decision depends on current standards, vendor/API behavior, security guidance, regulation or industry practice, the agent should search current primary/official sources and record the facts. You can register evidence explicitly:
+## Desarrollo del CLI
 
-```bash
-sdd research add reserva-aip \
-  --url https://csrc.nist.gov/pubs/sp/800/218/final \
-  --authority STANDARD \
-  --finding "SSDF integrates secure-development practices into the SDLC" \
-  --impact "Security requirements and verification are part of the feature lifecycle"
-
-sdd research list reserva-aip
+```powershell
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python -m pytest -q --cov=sdd --cov-report=term-missing
 ```
 
-The agent records its semantic verdict through the CLI rather than directly editing the managed analysis artifact:
+## Seguridad
 
-```bash
-sdd intelligence record discovery reserva-aip \
-  --verdict PASS \
-  --agent codex-reviewer \
-  --notes "Scope, risks and alternatives are coherent; current primary evidence checked."
-```
+Ver [`SECURITY.md`](SECURITY.md). Los adapters/hook guards son controles de ingeniería y no un sandbox de seguridad completo.
 
-Then:
+## Documentación técnica
 
-```bash
-sdd spec readiness reserva-aip
-sdd spec advance reserva-aip
-```
-
-## Feature workflows
-
-### Requirements-First
-
-Default:
-
-```bash
-sdd spec new feature-x --workflow requirements-first
-```
-
-Flow:
-
-```text
-discovery -> requirements -> human approval -> design -> human approval -> tasks -> implementation -> verified
-```
-
-### Design-First
-
-Useful when technical feasibility/architecture is the initial constraint:
-
-```bash
-sdd spec new migration-x --workflow design-first
-```
-
-Flow:
-
-```text
-discovery -> design draft -> derive requirements -> approve requirements -> reconcile/approve design -> tasks
-```
-
-### Quick Spec
-
-For small, well-understood, lower-risk work:
-
-```bash
-sdd spec new export-csv --workflow quick
-```
-
-After discovery, requirements/design/tasks are opened together and use one explicit human approval:
-
-```bash
-sdd spec approve quick export-csv --human-ack
-```
-
-Do not use Quick Spec merely to avoid thinking. For unfamiliar, high-risk, compliance-sensitive or large features, use gated workflows.
-
-## Bugfix Specs
-
-```bash
-sdd spec new apostrophe-name --type bugfix
-```
-
-The bugfix lifecycle captures:
-
-- deterministic reproduction/evidence;
-- Current Behavior;
-- Expected Behavior;
-- Unchanged Behavior (regression prevention);
-- root cause;
-- smallest safe fix;
-- regression/property/contract evidence where appropriate.
-
-Flow:
-
-```text
-discovery -> bugfix analysis -> human approval -> root-cause/fix design -> human approval -> tasks -> implementation -> verified
-```
-
-## Analysis and coherence
-
-Deterministic checks:
-
-```bash
-sdd spec readiness reserva-aip
-sdd spec analyze reserva-aip --phase requirements
-sdd spec analyze reserva-aip --phase design
-sdd spec validate reserva-aip --strict
-```
-
-Deep semantic packet for an AI agent:
-
-```bash
-sdd intelligence prompt reserva-aip --phase requirements
-sdd intelligence prompt reserva-aip --phase design
-```
-
-The CLI separates:
-
-- **FACT** - externally/repository-supported fact;
-- **INFERENCE** - conclusion drawn from facts;
-- **ASSUMPTION** - not yet proven;
-- **RISK** - uncertain event/condition with impact;
-- **DECISION** - chosen action/trade-off.
-
-A `PASS` semantic record is hash-bound. If the target artifact changes, `sdd intelligence status` reports the prior analysis as stale.
-
-## Human approvals
-
-Approvals are content-addressed with SHA-256. Changing an approved artifact makes the approval stale.
-
-```bash
-sdd spec approve requirements reserva-aip --human-ack
-sdd spec approve design reserva-aip --human-ack
-```
-
-`--human-ack` means a human already reviewed **that exact current artifact**. Agent adapters block agent attempts to self-approve normal SDD gates, but hooks are guardrails, not cryptographic human-presence proof.
-
-## Vertical slices and dependency planning
-
-Each root task is an end-to-end outcome, not a horizontal technical layer. Example:
-
-```md
-- [ ] 1. Slice: docente consulta disponibilidad AIP
-  - [ ] 1.1 Implementar consulta mínima de disponibilidad
-  - [ ] 1.2 Exponer GET /aip/availability y test de integración
-  - [ ] 1.3 Mostrar agenda mínima en frontend
-  - [ ] 1.4 Verificar criterios y evidencia E2E
-  - _Requirements: 1.1, 1.2_
-  - _Design: D1_
-  - _Evidence: tests/aip-availability.integration.ts, tests/aip-availability.e2e.ts_
-  - _Depends: none_
-  - _Writes: apps/api/src/aip/**, apps/web/src/aip/**_
-  - _Reads: packages/contracts/**_
-```
-
-Plan and inspect work:
-
-```bash
-sdd task plan reserva-aip
-sdd task next reserva-aip
-sdd task next reserva-aip --json
-sdd task affected reserva-aip --file apps/api/src/aip/service.ts
-```
-
-`_Depends` builds the DAG. `_Writes` is used for conservative ownership-conflict detection. Slices with conflicting writes are serialized rather than advertised as safe parallel candidates.
-
-## Correctness / property-based testing
-
-Initialize the trace artifact:
-
-```bash
-sdd correctness init reserva-aip
-```
-
-Example:
-
-```md
-### P1. Confirmed reservations never overlap
-For all generated valid reservation intervals, two confirmed reservations for the same room never overlap.
-_Requirements: 2.1, 2.2_
-_Test: tests/property/aip-no-overlap.property.test.ts_
-```
-
-Then:
-
-```bash
-sdd correctness check reserva-aip
-```
-
-SDD-CLI does not reimplement Hypothesis, fast-check, proptest, jqwik, etc. It verifies the property/evidence trace; your project executes the real framework through quality gates. Passing PBT increases confidence, not mathematical proof.
-
-## Integration contracts
-
-```bash
-sdd contract init reserva-aip
-```
-
-Use contracts for independently evolving consumer/provider boundaries, not as a substitute for functional tests:
-
-```md
-## Contract C1
-- Consumer: web
-- Provider: api
-- Interaction: POST /reservations
-- Success: 201 reservation
-- Errors: 400 validation, 409 conflict
-- Compatibility: additive fields only without consumer breakage
-- Requirements: 2.1, 2.2
-- Verification: tests/contracts/reservation.contract.test.ts
-```
-
-```bash
-sdd contract check reserva-aip
-```
-
-## Quality gates
-
-Configure actual project commands in `.sdd/steering/tech.md`:
-
-```md
-## Quality Gates (Definition of Done)
-- Build: `pnpm build`
-- Lint: `pnpm lint`
-- Typecheck: `pnpm typecheck`
-- Unit: `pnpm test:unit`
-- Integration: `pnpm test:integration`
-- Contract: `pnpm test:contract`
-- E2E: `pnpm test:e2e`
-- Property: `pnpm test:property`
-- Security: `pnpm audit --audit-level=high`
-```
-
-Entries such as `N/A`, `none`, `-` or placeholders are ignored. `verify` requires at least one real gate.
-
-## Independent review
-
-When `--review required` is used, verification requires a current implementation review:
-
-```bash
-sdd review packet implementation reserva-aip
-# Independent reviewer inspects spec + actual code/diff/tests/evidence.
-sdd review record implementation reserva-aip \
-  --verdict APPROVE \
-  --reviewer independent-reviewer \
-  --notes "No blocker or major finding remains."
-```
-
-The implementation review is bound to the current code fingerprint; a code change makes it stale.
-
-## Start, execute, verify
-
-```bash
-sdd spec start reserva-aip
-
-sdd task done reserva-aip 1.1
-sdd task done reserva-aip 1.2
-sdd task done reserva-aip 1.3
-sdd task done reserva-aip 1.4
-sdd task done reserva-aip 1
-
-sdd spec verify reserva-aip --require-clean
-sdd spec dod reserva-aip
-sdd drift reserva-aip --strict
-```
-
-Verification records:
-
-- hashes of current SDD artifacts;
-- code fingerprint;
-- dependency fingerprint;
-- Git commit and dirty state when available;
-- quality-gate commands/results/output tails;
-- timestamp.
-
-## Drift
-
-```bash
-sdd drift reserva-aip
-```
-
-Detectable drift includes approved artifacts, verified implementation and dependency manifests/lockfiles. A verification that no longer matches the current artifacts/code is **stale**, not silently considered valid.
-
-## ADRs
-
-```bash
-sdd adr new "PostgreSQL exclusion constraint for reservation overlap"
-sdd adr list
-```
-
-Use ADRs for durable material architecture decisions and link them from design when appropriate.
-
-## Git checkpoints
-
-```bash
-sdd checkpoint create before-risky-refactor
-sdd checkpoint list
-sdd checkpoint diff before-risky-refactor
-sdd checkpoint restore before-risky-refactor --yes
-```
-
-Restore affects tracked files and deliberately does not delete untracked files.
-
-## Report
-
-```bash
-sdd report reserva-aip
-```
-
-Default output:
-
-```text
-.sdd/reports/reserva-aip.html
-```
-
-The report is only a view. `.sdd/` remains the source of truth.
-
-## Steering modes
-
-```bash
-sdd steering add api-standards --inclusion always
-sdd steering add typescript --inclusion fileMatch --pattern "**/*.ts"
-sdd steering add migration-runbook --inclusion manual
-sdd steering add api-design --inclusion auto --description "REST/API design work"
-sdd steering sync
-```
-
-Modes:
-
-- `always`: always compiled into the managed `AGENTS.md` block;
-- `fileMatch`: instruction says to load the steering when matching paths are changed;
-- `manual`: used only when explicitly requested;
-- `auto`: semantic/contextual guidance for agent adapters; `AGENTS.md` itself has no native conditional loader.
-
-## Security model
-
-Adapters and hooks reduce accidental/agent-driven workflow bypass, but are **not a sandbox or authorization boundary**. A process with sufficient repository/OS privilege can bypass local files/hooks.
-
-For high-assurance environments combine SDD-CLI with protected branches, mandatory review, CI, least privilege, secret scanning, dependency/security controls and controlled deployment permissions.
-
-See [`SECURITY.md`](SECURITY.md).
-
-## Command families
-
-```text
-sdd init
-sdd doctor
-sdd report NAME
-sdd drift NAME
-
-sdd steering init|add|sync
-sdd spec new|list|status|readiness|analyze|advance|approve|validate|size|start|verify|dod|archive|restore|delete
-sdd task list|plan|next|affected|done|undo
-sdd research add|list
-sdd intelligence prompt|record|status
-sdd correctness init|check
-sdd contract init|check
-sdd review packet|record
-sdd adr new|list
-sdd adapter install|uninstall codex|claude|opencode
-sdd checkpoint create|list|diff|restore
-sdd hooks install|uninstall|test
-```
-
-Use `sdd <family> --help` for exact flags.
-
-## Industry basis and compatibility criteria
-
-SDD-CLI 2.0 deliberately borrows proven ideas while keeping its own portable core:
-
-- Kiro Specs: Feature Specs (Requirements-First/Design-First), Quick Spec, Analyze Requirements, Bugfix Specs and correctness/PBT concepts.
-- NIST SP 800-218 SSDF 1.1: integrate secure-development practices into the SDLC rather than adding security only at the end. NIST also published SP 800-218 Rev.1/SSDF 1.2 as a draft in December 2025; 2.0 treats the final 1.1 publication as the stable baseline unless a project deliberately adopts the draft.
-- OWASP ASVS: useful security-verification requirement catalog for web applications when applicable.
-- Pact: contract testing is about shared consumer/provider integration expectations, not replacing provider functional testing.
-- OpenTelemetry: vendor-neutral traces, metrics and logs as a reference model for observability requirements.
-- Codex, Claude Code and OpenCode official hook/plugin documentation for adapter compatibility.
-
-The exact external behavior can evolve. Revalidate adapter assumptions against official documentation before changing adapter schemas.
-
-## Testing and release quality
-
-The release test suite is intentionally partitioned:
-
-```bash
-# Main/core/CLI coverage suite
-python -m pytest -q --ignore=tests/test_hooks.py \
-  --cov=sdd --cov-report=term-missing --cov-fail-under=85
-
-# Adversarial hook subprocess suite
-python -m pytest -q tests/test_hooks.py
-```
-
-The subprocess suite is separate because every case intentionally starts a fresh Python/CLI process and exercises process/path behavior, including Windows-oriented payloads.
-
-See [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) for release evidence.
-
-## License
-
-MIT. See [`LICENSE`](LICENSE).
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- [`docs/V3_DECISIONS.md`](docs/V3_DECISIONS.md)
+- [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)
+- [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)

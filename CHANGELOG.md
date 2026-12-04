@@ -1,5 +1,49 @@
 # Changelog
 
+## 3.0.0 - 2026-09-15
+
+### Project profiles and steering governance
+
+- Added `prototype`, `standard`, `production` and `high-assurance` profiles.
+- Separated optional domain context from engineering rigor; domains inform analysis but never select architecture.
+- Added steering status/analyze/refine/validate/diff/confirm lifecycle with human-confirmed baselines.
+- Added per-file steering state and aggregate folder state for IDE/CI projections.
+
+### Regression safety
+
+- Made no-regression a first-class engineering invariant.
+- Added regression baselines, slice snapshots, freshness checks and `sdd regression baseline|check|status`.
+- `task check`, spec verification and release readiness can require current regression evidence based on profile/policy.
+- Added scope/write ownership checks to prevent agents from silently editing outside the active slice.
+
+### Project intelligence and governance
+
+- Added project health, coherence, impact, related/why/context commands.
+- Added ADR decision lifecycle, risks, integrations/source-of-truth, assumptions, debt and expiring waivers.
+- Added research freshness checks and refresh workflow.
+- Intelligence guidance now explicitly separates INFER, ASK, RESEARCH, CHALLENGE and CONTINUE.
+
+### Human/CLI experience
+
+- Commands remain English while human-facing output is Spanish by default.
+- Added Rich semantic colors: green success, orange warning/stale, red invalid/blocked, gray not-started/historical, cyan progress/actions and purple headings.
+- Added ordered next actions with blocking/required/current/recommended/optional priority semantics.
+- Added `--json`, `--quiet` and `--no-color` global modes.
+- Localized CLI help headings to Spanish while keeping command identifiers English.
+- Added `.sdd/status.json` as a derived, non-authoritative visual state projection.
+
+### IDE Companion
+
+- Added optional VS Code/Kiro-compatible SDD IDE Companion source.
+- Added Explorer file/folder decorations and a status-bar summary sourced from `.sdd/status.json`.
+- The IDE layer never approves or mutates engineering gates.
+
+### Compatibility and quality
+
+- Preserved compatible SDD-CLI v2 lifecycle/adapters while enforcing v3 regression gates.
+- Added explicit v3 decision record (`docs/V3_DECISIONS.md`) documenting accepted and rejected design choices.
+- Expanded automated suite from 105 v2 cases to 157 v3/v2 regression cases before release packaging, with 85.03% statement coverage.
+
 ## 2.0.0 - 2026-09-14
 
 ### Intelligence and discovery

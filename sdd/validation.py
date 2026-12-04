@@ -103,10 +103,21 @@ def lint_tasks(text: str, requirement_ids: set[str], design_ids: set[str], stric
         r.errors.append("IDs de tarea duplicados: " + ", ".join(sorted(dupes)))
 
     root_tasks = [t for t in tasks if t.indent == 0]
+    allowed_types = {"slice", "enabling", "migration", "operational"}
+    enabling_before_slice = 0
+    saw_slice = False
     for task in root_tasks:
-        if not task.title.lower().startswith("slice:"):
-            msg = f"la tarea raiz {task.id} no es un slice vertical ('Slice: ...')"
-            (r.errors if strict else r.warnings).append(msg)
+        if task.task_type not in allowed_types:
+            r.errors.append(f"tarea raiz {task.id} declara _Type: {task.task_type}_ invalido")
+        if task.task_type == "slice":
+            saw_slice = True
+            if not task.title.lower().startswith("slice:"):
+                msg = f"la tarea raiz {task.id} no es un slice vertical ('Slice: ...')"
+                (r.errors if strict else r.warnings).append(msg)
+        elif not saw_slice:
+            enabling_before_slice += 1
+    if enabling_before_slice >= 4:
+        r.warnings.append("over-planning: 4+ tareas auxiliares aparecen antes del primer slice funcional; considera absorber setup en el primer slice")
 
     all_req_refs: set[str] = set()
     for task in tasks:

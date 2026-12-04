@@ -33,6 +33,24 @@ from .adapters.opencode import merge_opencode_config, opencode_guard_plugin, rem
 from .parsers import parse_bugfix_ids, parse_design_decisions, parse_frontmatter, parse_requirement_ids, parse_tasks, set_task_mark
 from .quality import quality_gates_from_project, run_gate
 from .validation import ValidationReport, lint_bugfix, lint_design, lint_requirements, lint_tasks, validate_spec
+from .project import load_project, profile_policy, refresh_visual_state
+from .regression import check_regression
+from .ui import UI, NextAction
+from .v3_commands import (
+    cmd_init_v3, cmd_root_status, cmd_status, cmd_project_show, cmd_project_health, cmd_project_profile, cmd_project_domain,
+    cmd_steering_status_v3, cmd_steering_analyze_v3, cmd_steering_refine_v3, cmd_steering_validate_v3, cmd_steering_diff_v3, cmd_steering_confirm_v3,
+    cmd_spec_refine_v3, cmd_spec_status_v3, cmd_spec_workflow_v3,
+    cmd_task_analyze_v3, cmd_task_refine_v3, cmd_task_validate_v3, cmd_task_status_v3, cmd_task_start_v3, cmd_task_check_v3, cmd_task_complete_v3, cmd_task_waves_v3,
+    cmd_regression_baseline, cmd_regression_check, cmd_regression_status, cmd_coherence, cmd_impact,
+    cmd_decision_new, cmd_decision_list, cmd_decision_show, cmd_decision_analyze, cmd_decision_accept, cmd_decision_reject, cmd_decision_supersede,
+    cmd_risk_add, cmd_risk_list, cmd_risk_show, cmd_risk_update,
+    cmd_integration_add, cmd_integration_list, cmd_integration_show, cmd_integration_validate,
+    cmd_assumption_add, cmd_assumption_list, cmd_assumption_update, cmd_debt_add, cmd_waiver_add, cmd_waiver_list,
+    cmd_release_readiness, cmd_release_create, cmd_release_show, cmd_config_show, cmd_config_set, cmd_related, cmd_why,
+    cmd_adapter_list_v3, cmd_adapter_sync_v3, cmd_task_next_v3,
+    cmd_research_check_v3, cmd_research_refresh_v3, cmd_integration_analyze_v3, cmd_risk_analyze_v3,
+    cmd_intelligence_project_status, cmd_explain, cmd_context,
+)
 
 
 def _die(message: str, code: int = 1) -> None:
@@ -53,6 +71,10 @@ def _spec_dir(root: Path, name: str) -> Path:
     if not p.is_dir():
         _die(f"No existe el spec '{slugify(name)}'. Usa `sdd spec list`.")
     return p
+
+
+def _human_ui(args) -> UI:
+    return UI(json_mode=getattr(args, "json", False), quiet=getattr(args, "quiet", False), no_color=getattr(args, "no_color", False))
 
 
 def _print_report(report: ValidationReport) -> None:
@@ -158,16 +180,7 @@ def _sync_agents_md(root: Path) -> Path:
 # init / steering
 
 def cmd_init(args) -> None:
-    root = Path.cwd().resolve()
-    for d in (root / ".sdd" / "steering", root / ".sdd" / "specs", root / ".sdd" / "decisions"):
-        d.mkdir(parents=True, exist_ok=True)
-    _sync_agents_md(root)
-    print(f"SDD inicializado en {root / '.sdd'}")
-    if args.with_hooks:
-        cmd_hooks_install(args)
-    else:
-        print("Siguiente: `sdd steering init`, completa steering y ejecuta `sdd steering sync`.")
-
+    return cmd_init_v3(args)
 
 def cmd_steering_init(args) -> None:
     root = _root()
@@ -217,22 +230,46 @@ def cmd_spec_new(args) -> None:
         workflow = "bugfix"
     if workflow == "quick" and kind != "feature":
         _die("Quick workflow solo aplica a feature specs.")
-    research_policy = getattr(args, "research", "recommended")
-    review_policy = getattr(args, "review", "recommended")
-    intelligence_policy = getattr(args, "intelligence", "required")
+    project = load_project(root)
+    policy = profile_policy(project)
+    requested_research = getattr(args, "research", None)
+    requested_review = getattr(args, "review", None)
+    requested_intelligence = getattr(args, "intelligence", None)
+    research_policy = requested_research or ("required" if project.get("profile") == "high-assurance" else "recommended")
+    min_review = policy.get("independent_review", "recommended")
+    if min_review == "required" and requested_review not in {None, "required"}:
+        _die(f"Profile {project.get('profile')} exige independent review. Usa un waiver explícito si necesitas una excepción; no se puede bajar con --review.")
+    review_policy = "required" if min_review == "required" else (requested_review or min_review)
+    min_intel = policy.get("intelligence", "recommended")
+    if min_intel == "required" and requested_intelligence not in {None, "required"}:
+        _die(f"Profile {project.get('profile')} exige project intelligence/semantic review; no se puede bajar con --intelligence.")
+    intelligence_policy = "required" if min_intel == "required" else (requested_intelligence or min_intel)
+    if project.get("profile") == "high-assurance" and requested_research not in {None, "required"}:
+        _die("Profile high-assurance exige research current cuando aplica; --research no puede bajar el mínimo.")
     idea = getattr(args, "idea", "") or ""
     spec_dir.mkdir(parents=True)
     atomic_write_text(spec_dir / "discovery.md", T.discovery_md(name, idea))
     atomic_write_text(spec_dir / "research.md", T.research_md(name))
+    atomic_write_text(spec_dir / "regression.md", T.regression_md(name))
     if kind == "bugfix":
         atomic_write_text(spec_dir / "bugfix.md", T.bugfix_locked_md(name))
     else:
         atomic_write_text(spec_dir / "requirements.md", T.requirements_locked_md(name))
     atomic_write_text(spec_dir / "design.md", T.design_locked_md(name))
     atomic_write_text(spec_dir / "tasks.md", T.tasks_locked_md(name))
-    atomic_save_json(spec_dir / "spec.json", new_state(name, kind=kind, workflow=workflow, start_phase="discovery", research_policy=research_policy, review_policy=review_policy, intelligence_policy=intelligence_policy))
+    state = new_state(name, kind=kind, workflow=workflow, start_phase="discovery", research_policy=research_policy, review_policy=review_policy, intelligence_policy=intelligence_policy)
+    state["steering_baseline"] = (project.get("steering", {}).get("baseline") or {}).get("id")
+    atomic_save_json(spec_dir / "spec.json", state)
+    try: refresh_visual_state(root)
+    except Exception: pass
     print(f"Spec '{name}' creado. kind={kind}, workflow={workflow}, fase=discovery")
-    print(f"Completa `.sdd/specs/{name}/discovery.md`, usa `sdd intelligence prompt {name} --phase discovery` y luego `sdd spec readiness {name}`.")
+    actions = [NextAction(f"Completar `.sdd/specs/{name}/discovery.md` con el problema, alcance, riesgos y preguntas reales.", None, "required")]
+    if intelligence_policy == "required":
+        actions.append(NextAction("Ejecutar el análisis semántico requerido sobre discovery.", f"sdd intelligence prompt {name} --phase discovery", "required"))
+    actions.append(NextAction("Comprobar readiness de discovery antes de avanzar.", f"sdd spec readiness {name}", "required"))
+    if intelligence_policy != "required":
+        actions.append(NextAction("Pedir revisión semántica adicional si aporta valor.", f"sdd intelligence prompt {name} --phase discovery", "optional", optional=True))
+    _human_ui(args).next_steps(actions)
 
 
 def _active_specs(root: Path) -> list[Path]:
@@ -335,6 +372,7 @@ def cmd_spec_readiness(args) -> None:
     state["intelligence"]["readiness"] = "ready"
     save_state(spec_dir, state)
     print("READY FOR NEXT SPEC PHASE")
+    _human_ui(args).next_steps([NextAction("Avanzar a la siguiente fase de la spec.", f"sdd spec advance {spec_dir.name}", "required")])
 
 
 def cmd_spec_analyze(args) -> None:
@@ -346,7 +384,9 @@ def cmd_spec_analyze(args) -> None:
         report = validate_spec(spec_dir, strict=False)
         _print_report(report)
         if not report.ok: _die("Analisis detecto incoherencias estructurales.")
-        print("Analisis estructural OK. Usa `sdd intelligence prompt` para revision semantica por agente.")
+        print("Analisis estructural OK. La revisión semántica por agente sigue disponible cuando aporte valor.")
+        next_cmd = f"sdd task validate {spec_dir.name}" if phase == "tasks" else f"sdd task status {spec_dir.name}" if phase == "implementation" else f"sdd spec approve {phase} {spec_dir.name} --human-ack"
+        _human_ui(args).next_steps([NextAction("Continuar con el gate natural de esta fase.", next_cmd, "required")])
         return
     report = analyze_spec_dir(spec_dir, phase, state.get("research_policy", "recommended"))
     _print_analysis(report)
@@ -355,7 +395,14 @@ def cmd_spec_analyze(args) -> None:
     save_state(spec_dir, state)
     if not report.ok:
         _die("Analisis detecto problemas bloqueantes.")
-    print("Analisis determinista OK; revisa warnings y ejecuta revision por agente para semantica profunda.")
+    print("Analisis determinista OK; revisa warnings y usa revisión semántica cuando corresponda.")
+    if phase == "discovery":
+        actions = [NextAction("Comprobar readiness antes de avanzar.", f"sdd spec readiness {spec_dir.name}", "required")]
+    elif phase in {"requirements", "design"}:
+        actions = [NextAction(f"Aprobar {phase} solo después de la revisión humana.", f"sdd spec approve {phase} {spec_dir.name} --human-ack", "required")]
+    else:
+        actions = [NextAction("Consultar el estado de la spec.", f"sdd spec status {spec_dir.name}", "current")]
+    _human_ui(args).next_steps(actions)
 
 
 def cmd_spec_advance(args) -> None:
@@ -430,7 +477,8 @@ def cmd_spec_approve(args) -> None:
             state["phase"] = "tasks"
             invalidate_verification(state, "quick spec approved/re-approved")
             save_state(spec_dir, state)
-            print("Quick Spec aprobado por humano. Listo para `sdd spec start`.")
+            print("Quick Spec aprobado por humano.")
+            _human_ui(args).next_steps([NextAction("Validar el plan antes de implementar.", f"sdd task validate {spec_dir.name}", "required")])
             return
 
         if phase == "bugfix":
@@ -449,6 +497,7 @@ def cmd_spec_approve(args) -> None:
             atomic_write_text(spec_dir / "design.md", T.bugfix_design_md(spec_dir.name))
             save_state(spec_dir, state)
             print("Bugfix analysis aprobado. Design desbloqueado para root cause/fix design/regression strategy.")
+            _human_ui(args).next_steps([NextAction("Completar y analizar el design del bugfix.", f"sdd spec analyze {spec_dir.name} --phase design", "required")])
             return
 
         if phase == "requirements":
@@ -476,6 +525,7 @@ def cmd_spec_approve(args) -> None:
             if not tasks_path.exists(): atomic_write_text(tasks_path, T.tasks_locked_md(spec_dir.name))
             save_state(spec_dir, state)
             print("Requirements aprobados por humano. Design queda como siguiente gate.")
+            _human_ui(args).next_steps([NextAction("Completar y analizar design.", f"sdd spec analyze {spec_dir.name} --phase design", "required")])
             return
 
         if phase == "design":
@@ -503,6 +553,7 @@ def cmd_spec_approve(args) -> None:
                 atomic_write_text(tasks_path, T.tasks_md(spec_dir.name))
             save_state(spec_dir, state)
             print("Design aprobado por humano. Tasks desbloqueadas.")
+            _human_ui(args).next_steps([NextAction("Planificar/analizar slices verticales.", f"sdd task plan {spec_dir.name}", "required"), NextAction("Validar el plan cuando esté listo.", f"sdd task validate {spec_dir.name}", "required")])
             return
 
         _die(f"Approval phase no soportada: {phase}")
@@ -521,6 +572,7 @@ def cmd_spec_validate(args) -> None:
     if not report.ok:
         _die("Validacion SDD fallida.")
     print("Validacion SDD OK: calidad minima + trazabilidad consistente.")
+    _human_ui(args).next_steps([NextAction("Revisar/validar el plan de slices antes de iniciar código.", f"sdd task validate {spec_dir.name}", "required")])
 
 
 def cmd_spec_start(args) -> None:
@@ -529,6 +581,11 @@ def cmd_spec_start(args) -> None:
     with spec_lock(spec_dir):
         state = load_state(spec_dir)
         _require_current_approvals(spec_dir, state)
+        project = load_project(root)
+        current_stg = (project.get("steering", {}).get("baseline") or {}).get("id")
+        spec_stg = state.get("steering_baseline")
+        if spec_stg and current_stg and spec_stg != current_stg:
+            _die(f"Verify bloqueado: steering baseline cambio ({spec_stg} -> {current_stg}). Ejecuta `sdd impact {spec_dir.name}` y `sdd coherence --spec {spec_dir.name}`.")
         report = validate_spec(spec_dir, strict=True)
         _print_report(report)
         if not report.ok:
@@ -537,6 +594,7 @@ def cmd_spec_start(args) -> None:
         invalidate_verification(state, "implementation started")
         save_state(spec_dir, state)
     print("Implementacion iniciada. Trabaja un slice vertical a la vez.")
+    _human_ui(args).next_steps([NextAction("Seleccionar el siguiente slice runnable.", f"sdd task next {spec_dir.name}", "current")])
 
 
 def _parse_extra_gates(items: list[str] | None) -> list[tuple[str, str]]:
@@ -557,6 +615,11 @@ def cmd_spec_verify(args) -> None:
     with spec_lock(spec_dir):
         state = load_state(spec_dir)
         _require_current_approvals(spec_dir, state)
+        project = load_project(root)
+        current_stg = (project.get("steering", {}).get("baseline") or {}).get("id")
+        spec_stg = state.get("steering_baseline")
+        if spec_stg and current_stg and spec_stg != current_stg:
+            _die(f"Verify bloqueado: steering baseline cambio ({spec_stg} -> {current_stg}). Ejecuta `sdd impact {spec_dir.name}` y `sdd coherence --spec {spec_dir.name}`.")
         report = validate_spec(spec_dir, strict=True)
         _print_report(report)
         if not report.ok:
@@ -584,6 +647,14 @@ def cmd_spec_verify(args) -> None:
             ok, reason = review_is_current(root, spec_dir, "implementation")
             if not ok:
                 _die("Verify bloqueado: independent implementation review requerido/current: " + reason)
+
+        project_policy = profile_policy(project)
+        # v3 specs always include regression.md. Legacy/migrated specs without it remain verifiable
+        # so upgrades do not retroactively invent a baseline they never captured.
+        if project_policy.get("regression") == "required" and (spec_dir / "regression.md").exists():
+            reg = check_regression(root, spec_dir.name, run_gates=False)
+            if not reg.ok:
+                _die("Verify bloqueado: regression safety no esta en PASS: " + "; ".join(reg.errors))
 
         gates = quality_gates_from_project(root)
         if args.command:
@@ -644,7 +715,10 @@ def cmd_spec_verify(args) -> None:
         }
         state["phase"] = "verified"
         save_state(spec_dir, state)
-    print(f"Spec '{spec_dir.name}' VERIFIED: approvals current + traceability + tasks + quality gates.")
+        try: refresh_visual_state(root)
+        except Exception: pass
+    print(f"Spec '{spec_dir.name}' VERIFIED: approvals current + traceability + tasks + regression + quality gates.")
+    _human_ui(args).next_steps([NextAction("Evaluar Definition of Done de la spec.", f"sdd spec dod {spec_dir.name}", "required")])
 
 
 def cmd_spec_archive(args) -> None:
@@ -908,7 +982,13 @@ def cmd_spec_dod(args) -> None:
     for label, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL'} {label}" + (f": {detail}" if detail else ""))
     if not all(x[1] for x in checks): _die("Definition of Done NO satisfecha.")
+    st["phase"] = "done"
+    st["done_at"] = now_iso()
+    save_state(spec_dir, st)
+    try: refresh_visual_state(root)
+    except Exception: pass
     print("DEFINITION OF DONE: PASS")
+    _human_ui(args).next_steps([NextAction("Evaluar readiness de la release cuando corresponda.", "sdd release readiness", "recommended")])
 
 
 def cmd_spec_size(args) -> None:
@@ -1226,29 +1306,82 @@ def cmd_doctor(args) -> None:
 
 # parser
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sdd", description="Auditable, intelligent Spec-Driven Development workflow engine")
-    p.add_argument("--version", action="version", version=f"sdd-cli {__version__}")
-    sub = p.add_subparsers(dest="command", required=True)
+class SpanishArgumentParser(argparse.ArgumentParser):
+    """Argparse con ayuda humana en español; los comandos permanecen en inglés."""
 
-    x = sub.add_parser("init"); x.add_argument("--with-hooks", action="store_true"); x.set_defaults(func=cmd_init)
+    def format_help(self) -> str:
+        text = super().format_help()
+        replacements = {
+            "usage: " : "uso: ",
+            "positional arguments:" : "argumentos posicionales:",
+            "options:" : "opciones:",
+            "show this help message and exit" : "mostrar esta ayuda y salir",
+        }
+        for old, new in replacements.items():
+            text = text.replace(old, new)
+        # Oculta aliases/internals legacy de la ayuda humana sin romper compatibilidad.
+        import re
+        text = re.sub(r"(?m)^\s+(?:adr|hook)\s+==SUPPRESS==\n", "", text)
+        text = text.replace(",adr,", ",").replace(",hook}", "}").replace(",hook,", ",")
+        return text
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = SpanishArgumentParser(prog="sdd", description="SDD-CLI 3 — gobernanza de ingeniería Spec-Driven para agentes y equipos")
+    p.add_argument("--version", action="version", version=f"sdd-cli {__version__}", help="Muestra la versión y sale")
+    p.add_argument("--json", action="store_true", help="Salida machine-readable cuando el comando la soporte")
+    p.add_argument("--quiet", action="store_true", help="Reduce salida humana")
+    p.add_argument("--no-color", action="store_true", help="Desactiva color ANSI/Rich")
+    p.set_defaults(func=cmd_root_status)
+    sub = p.add_subparsers(dest="command", required=False)
+
+    # Project / lifecycle entry points
+    x = sub.add_parser("init")
+    x.add_argument("--profile", choices=["prototype", "standard", "production", "high-assurance"], default="standard")
+    x.add_argument("--domain", help="Contexto de dominio; orienta análisis, no impone arquitectura")
+    x.add_argument("--with-hooks", action="store_true")
+    x.add_argument("--force", action="store_true")
+    x.set_defaults(func=cmd_init)
+    x = sub.add_parser("status"); x.set_defaults(func=cmd_status)
     x = sub.add_parser("doctor"); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_doctor)
     x = sub.add_parser("drift"); x.add_argument("name"); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_drift)
     x = sub.add_parser("report"); x.add_argument("name"); x.add_argument("--output"); x.add_argument("--open", action="store_true"); x.set_defaults(func=cmd_report)
+    x = sub.add_parser("coherence"); x.add_argument("--spec"); x.set_defaults(func=cmd_coherence)
+    x = sub.add_parser("impact"); x.add_argument("target"); x.set_defaults(func=cmd_impact)
+    x = sub.add_parser("related"); x.add_argument("target"); x.set_defaults(func=cmd_related)
+    x = sub.add_parser("why"); x.add_argument("target"); x.set_defaults(func=cmd_why)
+    x = sub.add_parser("explain"); x.add_argument("topic", nargs="?", default="current", choices=["current", "steering", "profile", "domain", "regression", "adr"]); x.set_defaults(func=cmd_explain)
+    x = sub.add_parser("context"); x.add_argument("name"); x.set_defaults(func=cmd_context)
 
+    pr = sub.add_parser("project").add_subparsers(dest="project_cmd", required=True)
+    x = pr.add_parser("show"); x.set_defaults(func=cmd_project_show)
+    x = pr.add_parser("health"); x.set_defaults(func=cmd_project_health)
+    x = pr.add_parser("profile"); x.add_argument("value", nargs="?", choices=["prototype", "standard", "production", "high-assurance"]); x.set_defaults(func=cmd_project_profile)
+    x = pr.add_parser("domain"); x.add_argument("action", nargs="?", choices=["list", "add", "remove"], default="list"); x.add_argument("value", nargs="?"); x.set_defaults(func=cmd_project_domain)
+
+    # Steering: free editing, optional assistance, deterministic validation, human baseline.
     st = sub.add_parser("steering").add_subparsers(dest="steering_cmd", required=True)
     x = st.add_parser("init"); x.set_defaults(func=cmd_steering_init)
+    x = st.add_parser("status"); x.set_defaults(func=cmd_steering_status_v3)
+    x = st.add_parser("analyze"); x.add_argument("target", nargs="?", default="all"); x.add_argument("--focus"); x.set_defaults(func=cmd_steering_analyze_v3)
+    x = st.add_parser("refine"); x.add_argument("target", nargs="?", default="all"); x.add_argument("--focus"); x.set_defaults(func=cmd_steering_refine_v3)
+    x = st.add_parser("validate"); x.add_argument("target", nargs="?", default="all"); x.set_defaults(func=cmd_steering_validate_v3)
+    x = st.add_parser("diff"); x.set_defaults(func=cmd_steering_diff_v3)
+    x = st.add_parser("confirm"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_steering_confirm_v3)
     x = st.add_parser("sync"); x.set_defaults(func=cmd_steering_sync)
     x = st.add_parser("add"); x.add_argument("name"); x.add_argument("--inclusion", choices=["always", "fileMatch", "manual", "auto"], default="always"); x.add_argument("--pattern"); x.add_argument("--description"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_steering_add)
 
+    # Spec lifecycle. Refine is optional; analyze/validate/approve preserve expert freedom.
     sp = sub.add_parser("spec").add_subparsers(dest="spec_cmd", required=True)
-    x = sp.add_parser("new"); x.add_argument("name"); x.add_argument("--type", choices=["feature", "bugfix"], default="feature"); x.add_argument("--workflow", choices=["requirements-first", "design-first", "quick"], default="requirements-first"); x.add_argument("--idea", default=""); x.add_argument("--research", choices=["required", "recommended", "off"], default="recommended"); x.add_argument("--review", choices=["required", "recommended", "off"], default="recommended"); x.add_argument("--intelligence", choices=["required", "recommended", "off"], default="required"); x.set_defaults(func=cmd_spec_new)
+    x = sp.add_parser("new"); x.add_argument("name"); x.add_argument("--type", choices=["feature", "bugfix"], default="feature"); x.add_argument("--workflow", choices=["requirements-first", "design-first", "quick"], default="requirements-first"); x.add_argument("--idea", default=""); x.add_argument("--research", choices=["required", "recommended", "off"], default=None); x.add_argument("--review", choices=["required", "recommended", "off"], default=None); x.add_argument("--intelligence", choices=["required", "recommended", "off"], default=None); x.set_defaults(func=cmd_spec_new)
     x = sp.add_parser("list"); x.add_argument("--archived", action="store_true"); x.set_defaults(func=cmd_spec_list)
-    x = sp.add_parser("status"); x.add_argument("name", nargs="?"); x.set_defaults(func=cmd_spec_status)
+    x = sp.add_parser("status"); x.add_argument("name", nargs="?"); x.set_defaults(func=cmd_spec_status_v3)
+    x = sp.add_parser("refine"); x.add_argument("name"); x.add_argument("--phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "tasks", "implementation"]); x.add_argument("--focus"); x.set_defaults(func=cmd_spec_refine_v3)
+    x = sp.add_parser("workflow"); x.add_argument("name"); x.add_argument("workflow", nargs="?", choices=["requirements-first", "design-first", "quick"]); x.set_defaults(func=cmd_spec_workflow_v3)
     x = sp.add_parser("readiness"); x.add_argument("name"); x.set_defaults(func=cmd_spec_readiness)
     x = sp.add_parser("analyze"); x.add_argument("name"); x.add_argument("--phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "tasks", "implementation"]); x.set_defaults(func=cmd_spec_analyze)
     x = sp.add_parser("advance"); x.add_argument("name"); x.set_defaults(func=cmd_spec_advance)
-    x = sp.add_parser("approve"); x.add_argument("phase", choices=["requirements", "design", "bugfix", "quick"]); x.add_argument("name"); x.add_argument("--human-ack", action="store_true", help="Confirma que un HUMANO ya reviso y aprobo el artifact"); x.set_defaults(func=cmd_spec_approve)
+    x = sp.add_parser("approve"); x.add_argument("phase", choices=["requirements", "design", "bugfix", "quick"]); x.add_argument("name"); x.add_argument("--human-ack", action="store_true", help="Confirma que un HUMANO ya revisó y aprobó el artifact"); x.set_defaults(func=cmd_spec_approve)
     x = sp.add_parser("validate"); x.add_argument("name"); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_spec_validate)
     x = sp.add_parser("size"); x.add_argument("name"); x.set_defaults(func=cmd_spec_size)
     x = sp.add_parser("start"); x.add_argument("name"); x.set_defaults(func=cmd_spec_start)
@@ -1258,27 +1391,45 @@ def build_parser() -> argparse.ArgumentParser:
     x = sp.add_parser("restore"); x.add_argument("name"); x.set_defaults(func=cmd_spec_restore)
     x = sp.add_parser("delete"); x.add_argument("name"); x.add_argument("--yes", "-y", action="store_true"); x.set_defaults(func=cmd_spec_delete)
 
+    # Planning / implementation
     tk = sub.add_parser("task").add_subparsers(dest="task_cmd", required=True)
     x = tk.add_parser("list"); x.add_argument("name"); x.set_defaults(func=cmd_task_list)
     x = tk.add_parser("plan"); x.add_argument("name"); x.set_defaults(func=cmd_task_plan)
-    x = tk.add_parser("affected"); x.add_argument("name"); x.add_argument("--file", required=True); x.set_defaults(func=cmd_task_affected)
-    x = tk.add_parser("next"); x.add_argument("name"); x.add_argument("--json", action="store_true"); x.set_defaults(func=cmd_task_next)
-    x = tk.add_parser("done"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_done)
+    x = tk.add_parser("analyze"); x.add_argument("name"); x.set_defaults(func=cmd_task_analyze_v3)
+    x = tk.add_parser("refine"); x.add_argument("name"); x.set_defaults(func=cmd_task_refine_v3)
+    x = tk.add_parser("validate"); x.add_argument("name"); x.set_defaults(func=cmd_task_validate_v3)
+    x = tk.add_parser("waves"); x.add_argument("name"); x.set_defaults(func=cmd_task_waves_v3)
+    x = tk.add_parser("status"); x.add_argument("name"); x.add_argument("id", nargs="?"); x.set_defaults(func=cmd_task_status_v3)
+    x = tk.add_parser("next"); x.add_argument("name"); x.add_argument("--json", action="store_true"); x.set_defaults(func=cmd_task_next_v3)
+    x = tk.add_parser("start"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_start_v3)
+    x = tk.add_parser("check"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_check_v3)
+    x = tk.add_parser("complete"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_complete_v3)
+    # v2-compatible low-level marks remain available but are not the preferred v3 completion path.
+    x = tk.add_parser("done", help=argparse.SUPPRESS); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_done)
     x = tk.add_parser("undo"); x.add_argument("name"); x.add_argument("id"); x.set_defaults(func=cmd_task_undo)
+    x = tk.add_parser("affected"); x.add_argument("name"); x.add_argument("--file", required=True); x.set_defaults(func=cmd_task_affected)
 
+    rg = sub.add_parser("regression").add_subparsers(dest="regression_cmd", required=True)
+    x = rg.add_parser("baseline"); x.add_argument("name"); x.add_argument("--no-gates", action="store_true"); x.set_defaults(func=cmd_regression_baseline)
+    x = rg.add_parser("check"); x.add_argument("name"); x.add_argument("--no-gates", action="store_true"); x.set_defaults(func=cmd_regression_check)
+    x = rg.add_parser("status"); x.add_argument("name"); x.set_defaults(func=cmd_regression_status)
+
+    # Research (spec-local v2 evidence API retained)
     rs = sub.add_parser("research").add_subparsers(dest="research_cmd", required=True)
     x = rs.add_parser("add"); x.add_argument("name"); x.add_argument("--url", required=True); x.add_argument("--authority", choices=["PRIMARY", "OFFICIAL", "STANDARD", "PEER-REVIEWED"], required=True); x.add_argument("--finding", required=True); x.add_argument("--impact", required=True); x.add_argument("--accessed"); x.set_defaults(func=cmd_research_add)
     x = rs.add_parser("list"); x.add_argument("name"); x.set_defaults(func=cmd_research_list)
+    x = rs.add_parser("check"); x.add_argument("name", nargs="?"); x.add_argument("--max-age", type=int, default=180); x.set_defaults(func=cmd_research_check_v3)
+    x = rs.add_parser("refresh"); x.add_argument("name", nargs="?"); x.set_defaults(func=cmd_research_refresh_v3)
 
     intel = sub.add_parser("intelligence").add_subparsers(dest="intel_cmd", required=True)
     x = intel.add_parser("prompt"); x.add_argument("name"); x.add_argument("--phase"); x.set_defaults(func=cmd_intelligence_prompt)
     x = intel.add_parser("record"); x.add_argument("phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "implementation"]); x.add_argument("name"); x.add_argument("--verdict", choices=["PASS", "CHANGES_REQUIRED"], required=True); x.add_argument("--agent", required=True); x.add_argument("--notes"); x.set_defaults(func=cmd_intelligence_record)
     x = intel.add_parser("status"); x.add_argument("name"); x.add_argument("--phase", choices=["discovery", "requirements", "design", "bugfix", "quick", "implementation"]); x.add_argument("--strict", action="store_true"); x.set_defaults(func=cmd_intelligence_status)
+    x = intel.add_parser("project-status"); x.set_defaults(func=cmd_intelligence_project_status)
 
     cor = sub.add_parser("correctness").add_subparsers(dest="correctness_cmd", required=True)
     x = cor.add_parser("init"); x.add_argument("name"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_correctness_init)
     x = cor.add_parser("check"); x.add_argument("name"); x.set_defaults(func=cmd_correctness_check)
-
     con = sub.add_parser("contract").add_subparsers(dest="contract_cmd", required=True)
     x = con.add_parser("init"); x.add_argument("name"); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_contract_init)
     x = con.add_parser("check"); x.add_argument("name"); x.set_defaults(func=cmd_contract_check)
@@ -1287,13 +1438,59 @@ def build_parser() -> argparse.ArgumentParser:
     x = rv.add_parser("packet"); x.add_argument("phase"); x.add_argument("name"); x.set_defaults(func=cmd_review_packet)
     x = rv.add_parser("record"); x.add_argument("phase"); x.add_argument("name"); x.add_argument("--verdict", choices=["APPROVE", "CHANGES_REQUIRED"], required=True); x.add_argument("--reviewer", required=True); x.add_argument("--notes"); x.set_defaults(func=cmd_review_record)
 
-    adr = sub.add_parser("adr").add_subparsers(dest="adr_cmd", required=True)
-    x = adr.add_parser("new"); x.add_argument("title"); x.set_defaults(func=cmd_adr_new)
-    x = adr.add_parser("list"); x.set_defaults(func=cmd_adr_list)
+    # Decision lifecycle. `adr` remains a hidden-compatible alias.
+    dec = sub.add_parser("decision").add_subparsers(dest="decision_cmd", required=True)
+    x = dec.add_parser("new"); x.add_argument("title"); x.set_defaults(func=cmd_decision_new)
+    x = dec.add_parser("list"); x.set_defaults(func=cmd_decision_list)
+    x = dec.add_parser("show"); x.add_argument("id"); x.set_defaults(func=cmd_decision_show)
+    x = dec.add_parser("analyze"); x.add_argument("id"); x.set_defaults(func=cmd_decision_analyze)
+    x = dec.add_parser("accept"); x.add_argument("id"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_decision_accept)
+    x = dec.add_parser("reject"); x.add_argument("id"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_decision_reject)
+    x = dec.add_parser("supersede"); x.add_argument("id"); x.add_argument("successor"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_decision_supersede)
+    adr = sub.add_parser("adr", help=argparse.SUPPRESS).add_subparsers(dest="adr_cmd", required=True)
+    x = adr.add_parser("new"); x.add_argument("title"); x.set_defaults(func=cmd_decision_new)
+    x = adr.add_parser("list"); x.set_defaults(func=cmd_decision_list)
+
+    risk = sub.add_parser("risk").add_subparsers(dest="risk_cmd", required=True)
+    x = risk.add_parser("add"); x.add_argument("title"); x.add_argument("--severity", choices=["low", "medium", "high", "critical"], required=True); x.add_argument("--source", default="manual"); x.add_argument("--mitigation"); x.add_argument("--owner"); x.set_defaults(func=cmd_risk_add)
+    x = risk.add_parser("list"); x.set_defaults(func=cmd_risk_list)
+    x = risk.add_parser("status"); x.set_defaults(func=cmd_risk_list)
+    x = risk.add_parser("show"); x.add_argument("id"); x.set_defaults(func=cmd_risk_show)
+    x = risk.add_parser("analyze"); x.add_argument("id"); x.set_defaults(func=cmd_risk_analyze_v3)
+    x = risk.add_parser("update"); x.add_argument("id"); x.add_argument("status", choices=["open", "mitigating", "mitigated", "accepted", "closed"]); x.add_argument("--reason"); x.add_argument("--mitigation"); x.add_argument("--owner"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_risk_update)
+
+    integ = sub.add_parser("integration").add_subparsers(dest="integration_cmd", required=True)
+    x = integ.add_parser("add"); x.add_argument("name"); x.add_argument("--purpose"); x.add_argument("--auth", default="unknown"); x.set_defaults(func=cmd_integration_add)
+    x = integ.add_parser("list"); x.set_defaults(func=cmd_integration_list)
+    x = integ.add_parser("show"); x.add_argument("target"); x.set_defaults(func=cmd_integration_show)
+    x = integ.add_parser("analyze"); x.add_argument("target"); x.set_defaults(func=cmd_integration_analyze_v3)
+    x = integ.add_parser("validate"); x.add_argument("target"); x.set_defaults(func=cmd_integration_validate)
+
+    asm = sub.add_parser("assumption").add_subparsers(dest="assumption_cmd", required=True)
+    x = asm.add_parser("add"); x.add_argument("text"); x.add_argument("--source", default="manual"); x.set_defaults(func=cmd_assumption_add)
+    x = asm.add_parser("list"); x.set_defaults(func=cmd_assumption_list)
+    x = asm.add_parser("update"); x.add_argument("id"); x.add_argument("status", choices=["open", "validated", "invalidated", "expired"]); x.add_argument("--evidence"); x.set_defaults(func=cmd_assumption_update)
+
+    debt = sub.add_parser("debt").add_subparsers(dest="debt_cmd", required=True)
+    x = debt.add_parser("add"); x.add_argument("title"); x.add_argument("--severity", choices=["low", "medium", "high", "critical"], default="medium"); x.add_argument("--target"); x.add_argument("--reason"); x.set_defaults(func=cmd_debt_add)
+    waiver = sub.add_parser("waiver").add_subparsers(dest="waiver_cmd", required=True)
+    x = waiver.add_parser("add"); x.add_argument("control"); x.add_argument("--reason", required=True); x.add_argument("--expires", required=True); x.add_argument("--approved-by", required=True); x.add_argument("--compensating-control"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_waiver_add)
+    x = waiver.add_parser("list"); x.set_defaults(func=cmd_waiver_list)
+
+    rel = sub.add_parser("release").add_subparsers(dest="release_cmd", required=True)
+    x = rel.add_parser("readiness"); x.add_argument("--full", action="store_true"); x.set_defaults(func=cmd_release_readiness)
+    x = rel.add_parser("create"); x.add_argument("version"); x.add_argument("--human-ack", action="store_true"); x.set_defaults(func=cmd_release_create)
+    x = rel.add_parser("show"); x.add_argument("version"); x.set_defaults(func=cmd_release_show)
 
     ad = sub.add_parser("adapter").add_subparsers(dest="adapter_cmd", required=True)
+    x = ad.add_parser("list"); x.set_defaults(func=cmd_adapter_list_v3)
     x = ad.add_parser("install"); x.add_argument("agent", choices=["codex", "claude", "opencode"]); x.add_argument("--force", action="store_true"); x.set_defaults(func=cmd_adapter_install)
+    x = ad.add_parser("sync"); x.add_argument("agent", choices=["codex", "claude", "opencode"]); x.set_defaults(func=cmd_adapter_sync_v3)
     x = ad.add_parser("uninstall"); x.add_argument("agent", choices=["codex", "claude", "opencode"]); x.set_defaults(func=cmd_adapter_uninstall)
+
+    cfg = sub.add_parser("config").add_subparsers(dest="config_cmd", required=True)
+    x = cfg.add_parser("show"); x.set_defaults(func=cmd_config_show)
+    x = cfg.add_parser("set"); x.add_argument("key", choices=["ui.language", "ui.color"]); x.add_argument("value"); x.set_defaults(func=cmd_config_set)
 
     cp = sub.add_parser("checkpoint").add_subparsers(dest="checkpoint_cmd", required=True)
     x = cp.add_parser("create"); x.add_argument("name"); x.set_defaults(func=cmd_checkpoint_create)
@@ -1305,14 +1502,23 @@ def build_parser() -> argparse.ArgumentParser:
     x = hk.add_parser("install"); x.set_defaults(func=cmd_hooks_install)
     x = hk.add_parser("uninstall"); x.set_defaults(func=cmd_hooks_uninstall)
     x = hk.add_parser("test"); x.add_argument("name", nargs="?"); x.set_defaults(func=cmd_hooks_test)
-
     x = sub.add_parser("hook", help=argparse.SUPPRESS); x.add_argument("event", choices=["guard", "session-start", "post-tool"]); x.set_defaults(func=cmd_hook_internal)
     return p
-
 
 def main(argv=None) -> None:
     args = build_parser().parse_args(argv)
     args.func(args)
+    # Keep IDE/CI visual state synchronized even when a legacy-compatible
+    # command handler performed the mutation. This is presentation-only;
+    # `.sdd/status.json` never becomes a source of truth.
+    try:
+        root = Path.cwd()
+        if (root / ".sdd").exists():
+            refresh_visual_state(root)
+    except Exception:
+        # A successful engineering command must not become a failure merely
+        # because the optional visualization cache could not be refreshed.
+        pass
 
 
 if __name__ == "__main__":

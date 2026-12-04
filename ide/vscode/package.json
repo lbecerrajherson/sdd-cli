@@ -1,0 +1,26 @@
+{
+  "name": "sdd-ide-companion",
+  "displayName": "SDD IDE Companion",
+  "description": "Visual status decorations for SDD-CLI 3 projects.",
+  "version": "3.0.0",
+  "publisher": "sdd-cli",
+  "engines": {"vscode": "^1.90.0"},
+  "categories": ["Other"],
+  "activationEvents": ["workspaceContains:.sdd/project.json"],
+  "main": "./extension.js",
+  "contributes": {
+    "colors": [
+      {"id": "sdd.status.success", "description": "SDD completed/approved", "defaults": {"dark": "#4EC9B0", "light": "#16825D", "highContrast": "#00FF99", "highContrastLight": "#006B4B"}},
+      {"id": "sdd.status.warning", "description": "SDD pending/review/stale", "defaults": {"dark": "#D7A84B", "light": "#A35F00", "highContrast": "#FFD866", "highContrastLight": "#8A4B00"}},
+      {"id": "sdd.status.error", "description": "SDD invalid/blocked/critical", "defaults": {"dark": "#F14C4C", "light": "#C62828", "highContrast": "#FF5F5F", "highContrastLight": "#A40000"}},
+      {"id": "sdd.status.info", "description": "SDD in progress/information", "defaults": {"dark": "#4FC1FF", "light": "#007ACC", "highContrast": "#66D9FF", "highContrastLight": "#005A9E"}},
+      {"id": "sdd.status.muted", "description": "SDD not started/N-A/historical", "defaults": {"dark": "#808080", "light": "#777777", "highContrast": "#C0C0C0", "highContrastLight": "#555555"}}
+    ],
+    "commands": [
+      {"command": "sdd.refreshStatus", "title": "SDD: Refresh Status"},
+      {"command": "sdd.openStatusFile", "title": "SDD: Open status.json"}
+    ]
+  },
+  "scripts": {},
+  "license": "MIT"
+}
